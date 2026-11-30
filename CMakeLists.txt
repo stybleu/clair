@@ -90,6 +90,42 @@ add_custom_command(
     COMMENT "Embedding the module os (C part)")
 target_sources(clair PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/clair_os_module.h ${CMAKE_CURRENT_BINARY_DIR}/clair_os_runtime.h)
 
+# V0.77: the modules json and requests, the same way
+add_custom_command(
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/clair_json_module.h
+    COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_CURRENT_SOURCE_DIR} -DRAW=1
+            "-DIN=clair_json.cl" -DNAME=clair_json_module_text
+            -DOUT=${CMAKE_CURRENT_BINARY_DIR}/clair_json_module.h
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_file.cmake
+    DEPENDS src/clair_json.cl tools/embed_file.cmake
+    COMMENT "Embedding the module json")
+add_custom_command(
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/clair_json_runtime.h
+    COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_CURRENT_SOURCE_DIR}
+            "-DIN=clair_json_rt.c" -DNAME=clair_json_runtime_text
+            -DOUT=${CMAKE_CURRENT_BINARY_DIR}/clair_json_runtime.h
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_file.cmake
+    DEPENDS src/clair_json_rt.c tools/embed_file.cmake
+    COMMENT "Embedding the values of json (C part)")
+add_custom_command(
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/clair_requests_module.h
+    COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_CURRENT_SOURCE_DIR} -DRAW=1
+            "-DIN=clair_requests.cl" -DNAME=clair_requests_module_text
+            -DOUT=${CMAKE_CURRENT_BINARY_DIR}/clair_requests_module.h
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_file.cmake
+    DEPENDS src/clair_requests.cl tools/embed_file.cmake
+    COMMENT "Embedding the module requests")
+add_custom_command(
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/clair_requests_runtime.h
+    COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_CURRENT_SOURCE_DIR}
+            "-DIN=clair_requests_rt.c" -DNAME=clair_requests_runtime_text
+            -DOUT=${CMAKE_CURRENT_BINARY_DIR}/clair_requests_runtime.h
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_file.cmake
+    DEPENDS src/clair_requests_rt.c tools/embed_file.cmake
+    COMMENT "Embedding the module requests (C part)")
+target_sources(clair PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/clair_json_module.h ${CMAKE_CURRENT_BINARY_DIR}/clair_json_runtime.h
+                             ${CMAKE_CURRENT_BINARY_DIR}/clair_requests_module.h ${CMAKE_CURRENT_BINARY_DIR}/clair_requests_runtime.h)
+
 # V0.72: the methods of a text and the texts counted in characters (C part)
 add_custom_command(
     OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/clair_text_runtime.h

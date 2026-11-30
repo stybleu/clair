@@ -244,7 +244,7 @@ static const char *list_element_type(const char *type);
 /* a class name (checked later by is_known_type): letters, digits, _, not a type of Clair itself */
 static int class_like(const char *t) {
     static const char *const builtin[] = { "int", "float", "float32", "bool", "string", "bigint", "bigfloat", "certfloat",
-                                           "measure", "void", "ptr", "matrix", "list", "dict", NULL };
+                                           "measure", "void", "ptr", "matrix", "list", "dict", "json", NULL };
     if (!t || !((t[0] >= 'a' && t[0] <= 'z') || (t[0] >= 'A' && t[0] <= 'Z') || t[0] == '_')) return 0;
     for (const char *q = t; *q; q++)
         if (!((*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') || (*q >= '0' && *q <= '9') || *q == '_')) return 0;
@@ -511,6 +511,7 @@ static int is_known_type(const Semantic *s, const char *type) {
     if (!type) return 0;
     if (strcmp(type, "bigint") == 0 || strcmp(type, "bigfloat") == 0 || strcmp(type, "certfloat") == 0) return 1;
     if (strcmp(type, "measure") == 0) return 1;                           /* V0.53 */
+    if (strcmp(type, "json") == 0) return 1;                              /* V0.77 */
     if (is_big(type) || machine_bits(type) || is_ptr_type(type)) return 1;
     if (strcmp(type, "int") == 0 || strcmp(type, "float") == 0 || strcmp(type, "float32") == 0 ||
         strcmp(type, "bool") == 0 || strcmp(type, "string") == 0 || is_matrix_type(type)) {
@@ -682,6 +683,12 @@ static void leave_scope(Semantic *s) {
 
 static const char *expr_type(Semantic *s, AstNode *n);
 static const char *expr_type_expected(Semantic *s, AstNode *n, const char *expected);
+static int is_json(const char *t);                                                          /* V0.77 */
+static int js_from_ok(const char *t, int depth);
+static int js_to_ok(const char *t, int depth);
+static int js_wrap(AstNode *n, const char *name, const char *type);
+static const char *check_json_literal(Semantic *s, AstNode *n);
+static const char *check_json_binary(Semantic *s, AstNode *n, const char *left, const char *right);
 
 static const char *check_list_literal_as(Semantic *s, AstNode *n, const char *list_type) {
     const char *element_type = list_element_type(list_type);
@@ -1270,7 +1277,7 @@ static int check_text_call(Semantic *s, AstNode *n) {
  * 1 when n is one of them (renamed @__web_..., @__os_...), 0 otherwise, -1 on error.
  */
 static int check_module_call(Semantic *s, AstNode *n) {
-    static const struct { const char *name; size_t argc; const char *args[8]; const char *result; } calls[] = {
+    static const struct { const char *name; size_t argc; const char *args[12]; const char *result; } calls[] = {
         { "__web_run", 2, { "int", "string" }, "int" },
         { "__web_text", 1, { "int" }, "string" },
         { "__web_pairs", 1, { "int" }, "dict[string,string]" },
@@ -1386,6 +1393,14 @@ static int check_module_call(Semantic *s, AstNode *n) {
         { "__nbody_gen", 2, { "int", "int" }, "float" },
         { "__nbody_quantile", 3, { "list[float]", "list[float]", "float" }, "float" },
         { "__nbody_crit", 1, { "list[float]" }, "int" },                                             /* V0.71 */
+        { "__json_line", 0, { NULL }, "int" },                                                      /* V0.77 */
+        { "__json_loads", 2, { "string", "int" }, "json" },
+        { "__json_dumps", 4, { "json", "int", "bool", "bool" }, "string" },
+        { "__rq_line", 0, { NULL }, "int" },
+        { "__rq_none", 0, { NULL }, "json" },
+        { "__rq_json", 2, { "string", "int" }, "json" },
+        { "__rq_check", 4, { "int", "string", "string", "int" }, "int" },
+        { "__rq_send", 10, { "string", "string", "json", "json", "json", "json", "float", "json", "bool", "int" }, "json" },
         { NULL, 0, { NULL }, NULL }
     };
     if (!n->file) return 0;
@@ -1394,7 +1409,9 @@ static int check_module_call(Semantic *s, AstNode *n) {
     int plot = strcmp(n->file, "plot.cl") == 0 && strncmp(n->text, "__plot_", 7) == 0;     /* V0.61 */
     int gui = strcmp(n->file, "gui.cl") == 0 && strncmp(n->text, "__gui_", 6) == 0;          /* V0.66 */
     int nbody = strcmp(n->file, "nbody.cl") == 0 && strncmp(n->text, "__nbody_", 8) == 0;    /* V0.66 */
-    if (!web && !os && !plot && !gui && !nbody) return 0;
+    int json = strcmp(n->file, "json.cl") == 0 && strncmp(n->text, "__json_", 7) == 0;       /* V0.77 */
+    int rq = strcmp(n->file, "requests.cl") == 0 && strncmp(n->text, "__rq_", 5) == 0;
+    if (!web && !os && !plot && !gui && !nbody && !json && !rq) return 0;
     size_t c = 0;
     while (calls[c].name && strcmp(n->text, calls[c].name) != 0) c++;
     if (!calls[c].name) return 0;
@@ -1600,6 +1617,7 @@ static int check_unpacked(Semantic *s, const char *hidden, const char *type, con
     const char *parts[16];
     size_t count = 0;
     int loop = strncmp(hidden, "@elt", 4) == 0;
+    if (strcmp(type, "json") == 0) return 1;                  /* V0.77: for k, v in d.items(): read when it runs */
     if (!tuple_parts(type, parts, 16, &count)) {
         if (loop)
             report("semantic error: for with %zu names: the elements of %s are %s, not tuples "
@@ -2966,6 +2984,7 @@ static const char *binary_type(Semantic *s, AstNode *n) {
         right = expr_type(s, rhs);
     }
     if (!left || !right) return NULL;
+    if (is_json(left) || is_json(right)) return check_json_binary(s, n, left, right);       /* V0.77 */
     /* V0.46: xs * n and n * xs repeat a list, like Python (n <= 0 gives an empty list) */
     if (strcmp(n->text, "*") == 0 && (is_list_type(left) || is_list_type(right))) {
         const char *list = is_list_type(left) ? left : right, *count = is_list_type(left) ? right : left;
@@ -3374,11 +3393,18 @@ static const char *expr_type_expected(Semantic *s, AstNode *n, const char *expec
     if (actual && implicit_big(actual, expected)) return wrap_convert(n, expected) ? n->type_name : NULL;
     /* V0.53: a number where a measure is expected (let g: measure = 9.81, return 0.0) */
     if (actual && is_measure(expected) && is_numeric(actual)) return to_measure(n) ? n->type_name : NULL;
+    /* V0.77: a value of Clair where json is expected, and json where a type of Clair is (checked when it runs) */
+    if (actual && is_json(expected) && !is_json(actual) && js_from_ok(actual, 0))
+        return js_wrap(n, "@js_of", "json") ? n->type_name : NULL;
+    if (actual && expected && is_json(actual) && !is_json(expected) && js_to_ok(expected, 0))
+        return js_wrap(n, "@js_to", expected) ? n->type_name : NULL;
     return actual;
 }
 
 static const char *expr_type_expected_plain(Semantic *s, AstNode *n, const char *expected) {
     if (n && n->kind == AST_TUPLE && is_tuple_type(expected)) return check_tuple_literal(s, n, expected);   /* V0.76 */
+    if (n && is_json(expected) && (n->kind == AST_LIST || n->kind == AST_DICT || n->kind == AST_TUPLE))
+        return check_json_literal(s, n);                                                                 /* V0.77 */
     /* V0.75: lambda x: x * x, or len, where a def(...) -> ... is expected */
     if (n && is_fn_type(expected) &&
         (n->kind == AST_LAMBDA ||
@@ -3436,6 +3462,361 @@ static const char *expr_type(Semantic *s, AstNode *n) {
     return t;
 }
 
+/* ===== V0.77: json, a value read as in Python (json.loads, r.json() of requests) ===== */
+
+static int is_json(const char *t) { return t && strcmp(t, "json") == 0; }
+
+/* what becomes a json value: numbers, bool, string, json, and lists, dicts and tuples of them */
+static int js_from_ok(const char *t, int depth) {
+    if (!t || depth > 16) return 0;
+    if (is_json(t) || strcmp(t, "string") == 0 || strcmp(t, "bool") == 0 || machine_bits(t) || is_float_type(t)) return 1;
+    if (is_list_type(t)) return js_from_ok(list_element_type(t), depth + 1);
+    if (is_dict_type(t)) {
+        const char *k = dict_key_type(t);
+        return k && (strcmp(k, "string") == 0 || strcmp(k, "int") == 0) && js_from_ok(dict_value_type(t), depth + 1);
+    }
+    if (is_tuple_type(t)) {
+        const char *parts[16];
+        size_t count = 0;
+        if (!tuple_parts(t, parts, 16, &count)) return 0;
+        for (size_t i = 0; i < count; i++) if (!js_from_ok(parts[i], depth + 1)) return 0;
+        return 1;
+    }
+    return 0;
+}
+
+/* what a json value can become (checked when the program runs): int, float, bool, string, lists and dict[string, ...] of them */
+static int js_to_ok(const char *t, int depth) {
+    if (!t || depth > 16) return 0;
+    if (strcmp(t, "int") == 0 || strcmp(t, "float") == 0 || strcmp(t, "bool") == 0 || strcmp(t, "string") == 0) return 1;
+    if (depth > 0) return 0;                          /* list[list[int]]: not yet */
+    if (is_list_type(t)) return js_to_ok(list_element_type(t), depth + 1);
+    if (is_dict_type(t)) return strcmp(dict_key_type(t), "string") == 0 && js_to_ok(dict_value_type(t), depth + 1);
+    return 0;
+}
+
+static int js_rename(AstNode *n, const char *name) {
+    char *text = malloc(strlen(name) + 1);
+    if (!text) return 0;
+    strcpy(text, name);
+    free(n->text);
+    n->text = text;
+    return 1;
+}
+
+/* n becomes name(n), of type type */
+static int js_wrap(AstNode *n, const char *name, const char *type) {
+    AstNode *inner = malloc(sizeof(*inner));
+    char *text = malloc(strlen(name) + 1);
+    if (!inner || !text) { free(inner); free(text); return 0; }
+    *inner = *n;
+    memset(n, 0, sizeof(*n));
+    n->kind = AST_CALL;
+    strcpy(text, name);
+    n->text = text;
+    n->line = inner->line;
+    n->file = inner->file;
+    if (!ast_add_child(n, inner)) return 0;
+    return set_type(n, type);
+}
+
+/* c, given where a json value goes: as it is, or converted (expr_type_expected does it) */
+static int js_child(Semantic *s, AstNode *c) {
+    const char *t = expr_type_expected(s, c, "json");
+    if (!t) return 0;
+    if (is_json(t)) return 1;
+    report("semantic error: a %s cannot become a json value (json takes numbers, texts, booleans, and lists, "
+           "dictionaries and tuples of them)\n", shown_type(t));
+    s->had_error = 1;
+    return 0;
+}
+
+/* an operand already typed t: made a json value */
+static int js_operand(Semantic *s, AstNode *c, const char *t) {
+    if (is_json(t)) return 1;
+    if (js_from_ok(t, 0)) return js_wrap(c, "@js_of", "json");
+    report("semantic error: a %s cannot become a json value (json takes numbers, texts, booleans, and lists, "
+           "dictionaries and tuples of them)\n", shown_type(t));
+    s->had_error = 1;
+    return 0;
+}
+
+/* [1, "a"], {"k": v}, (a, b) written where a json value is expected */
+static const char *check_json_literal(Semantic *s, AstNode *n) {
+    if (n->kind == AST_DICT) {
+        for (size_t i = 0; i + 1 < n->child_count; i += 2) {
+            const char *k = expr_type(s, n->children[i]);
+            if (!k) return NULL;
+            if (strcmp(k, "string") != 0) {
+                report("semantic error: the keys of a json dict are texts, got %s\n", shown_type(k));
+                s->had_error = 1;
+                return NULL;
+            }
+            if (!js_child(s, n->children[i + 1])) return NULL;
+        }
+        if (!js_rename(n, "@js_dict")) return NULL;
+    } else {
+        for (size_t i = 0; i < n->child_count; i++) if (!js_child(s, n->children[i])) return NULL;
+        if (!js_rename(n, "@js_list")) return NULL;
+    }
+    n->kind = AST_CALL;
+    return set_type(n, "json") ? n->type_name : NULL;
+}
+
+static int js_key_ok(Semantic *s, const char *k) {
+    if (k && (is_json(k) || strcmp(k, "string") == 0 || is_index_type(k))) return 1;
+    if (k) {
+        report("semantic error: a json value is read with a text (d[\"key\"]) or an int (xs[0]), got %s\n", shown_type(k));
+        s->had_error = 1;
+    }
+    return 0;
+}
+
+/* v[key] */
+static const char *check_json_index(Semantic *s, AstNode *n) {
+    if (!js_key_ok(s, expr_type(s, n->children[1]))) return NULL;
+    n->kind = AST_CALL;
+    if (!js_rename(n, "@js_get")) return NULL;
+    return set_type(n, "json") ? n->type_name : NULL;
+}
+
+/*
+ * v[key] = x (key not NULL) or v.append(x), statements: the statement n becomes the
+ * call @js_set(v, key, x) or @js_append(v, x), alone on its line.
+ */
+static int check_json_store(Semantic *s, AstNode *n, AstNode *base, AstNode *key, AstNode *value) {
+    if (key && !js_key_ok(s, expr_type(s, key))) return 0;
+    if (!js_child(s, value)) return 0;
+    AstNode *call = new_node(AST_CALL, key ? "@js_set" : "@js_append", "void");
+    if (!call) return 0;
+    call->line = n->line;
+    call->file = n->file;
+    n->child_count = 0;
+    if (!ast_add_child(call, base) || (key && !ast_add_child(call, key)) || !ast_add_child(call, value)) return 0;
+    free(n->text);
+    n->text = NULL;
+    n->kind = AST_EXPR_STMT;
+    return ast_add_child(n, call);
+}
+
+/* the variable name, as an expression (the target of v[k] = x when v is a variable) */
+static AstNode *js_variable(const AstNode *n) {
+    AstNode *v = new_node(AST_IDENTIFIER, n->text, "json");
+    if (v) { v->line = n->line; v->file = n->file; }
+    return v;
+}
+
+/* v.get(k), v.get(k, default), v.keys(), v.values(), v.items(), v.append(x), and the methods of a text */
+static const char *check_json_method(Semantic *s, AstNode *n) {
+    const char *m = n->text;
+    size_t argc = n->child_count - 1;
+    for (size_t i = 1; i < n->child_count; i++) {
+        if (n->children[i]->kind == AST_KWARG) {
+            report("semantic error: %s() of a json value has no argument %s=\n", m, n->children[i]->text);
+            s->had_error = 1;
+            return NULL;
+        }
+    }
+    if (strcmp(m, "get") == 0 && (argc == 1 || argc == 2)) {
+        if (!js_child(s, n->children[1])) return NULL;
+        if (argc == 2) {
+            if (!js_child(s, n->children[2])) return NULL;
+        } else {
+            AstNode *none = new_node(AST_CALL, "@js_null", "json");       /* Python's None */
+            if (!none || !ast_add_child(n, none)) { ast_free(none); return NULL; }
+        }
+        n->kind = AST_CALL;
+        return js_rename(n, "@js_getd") && set_type(n, "json") ? n->type_name : NULL;
+    }
+    if ((strcmp(m, "keys") == 0 || strcmp(m, "values") == 0 || strcmp(m, "items") == 0) && argc == 0) {
+        n->kind = AST_CALL;
+        int keys = strcmp(m, "keys") == 0;
+        if (!js_rename(n, keys ? "@js_keys" : strcmp(m, "values") == 0 ? "@js_values" : "@js_items")) return NULL;
+        return set_type(n, keys ? "list[string]" : "json") ? n->type_name : NULL;
+    }
+    if (strcmp(m, "append") == 0 && argc == 1) {
+        if (!js_child(s, n->children[1])) return NULL;
+        n->kind = AST_CALL;
+        return js_rename(n, "@js_append") && set_type(n, "void") ? n->type_name : NULL;
+    }
+    if (text_method(m)) {                                 /* d["nom"].upper(): the text it holds */
+        if (!js_wrap(n->children[0], "@js_to", "string")) return NULL;
+        return check_text_method(s, n);
+    }
+    report("semantic error: a json value has no method '%s' (it has get, keys, values, items, append, and the "
+           "methods of a text)\n", m);
+    s->had_error = 1;
+    return NULL;
+}
+
+/* len(v), int(v), float(v), str(v), bool(v) of a json value, as in Python; 0 when n is not one */
+static const char *check_json_builtin(Semantic *s, AstNode *n, int *handled) {
+    static const char *const names[][3] = {
+        { "len", "@js_len", "int" }, { "int", "@js_int", "int" }, { "float", "@js_float", "float" },
+        { "str", "@js_str", "string" }, { "bool", "@js_bool", "bool" }
+    };
+    *handled = 0;
+    if (!n->text || n->child_count != 1 || find_function(s, n->text) || find_var(s, n->text)) return NULL;
+    size_t k = 0;
+    while (k < 5 && strcmp(n->text, names[k][0]) != 0) k++;
+    if (k == 5) return NULL;
+    AstKind c = n->children[0]->kind;
+    int truth = k == 4;
+    if (!truth && (c == AST_INTEGER || c == AST_FLOAT || c == AST_STRING || c == AST_BOOL || c == AST_LIST ||
+                   c == AST_DICT || c == AST_TUPLE || c == AST_LAMBDA || c == AST_KWARG))
+        return NULL;
+    const char *t = expr_type(s, n->children[0]);
+    if (!t) { *handled = 1; return NULL; }
+    if (truth && !is_json(t)) {                  /* bool(x) of Clair: x != 0, len(s) != 0, x itself */
+        *handled = 1;
+        AstNode *x = n->children[0];
+        if (strcmp(t, "bool") == 0) {           /* the call gives way to x */
+            n->child_count = 0;
+            AstNode tmp = *n;
+            *n = *x;
+            *x = tmp;
+            ast_free(x);
+            return n->type_name;
+        }
+        if (machine_bits(t) || is_float_type(t) || strcmp(t, "string") == 0) {
+            AstNode *zero = strcmp(t, "string") == 0 || machine_bits(t) ? ast_new(AST_INTEGER, "0", 1) : ast_new(AST_FLOAT, "0.0", 3);
+            if (!zero) return NULL;
+            if (strcmp(t, "string") == 0) {
+                AstNode *len = new_node(AST_CALL, "len", NULL);
+                if (!len || !ast_add_child(len, x)) { ast_free(len); ast_free(zero); return NULL; }
+                n->children[0] = len;
+            }
+            if (!ast_add_child(n, zero)) { ast_free(zero); return NULL; }
+            n->kind = AST_BINARY;
+            if (!js_rename(n, "!=")) return NULL;
+            return expr_type(s, n);
+        }
+        report("semantic error: bool() takes a number, a text, a bool or a json value, got %s\n", shown_type(t));
+        s->had_error = 1;
+        return NULL;
+    }
+    if (!is_json(t)) return NULL;
+    *handled = 1;
+    return js_rename(n, names[k][1]) && set_type(n, names[k][2]) ? n->type_name : NULL;
+}
+
+/* a op b with a json value on one side: + - * / % give json, comparisons and in give bool */
+static const char *check_json_binary(Semantic *s, AstNode *n, const char *left, const char *right) {
+    const char *op = n->text;
+    AstNode *a = n->children[0], *b = n->children[1];
+    if (!strcmp(op, "and") || !strcmp(op, "or")) {                   /* the truth of the value, as Python */
+        if ((is_json(left) && !js_wrap(a, "@js_bool", "bool")) || (is_json(right) && !js_wrap(b, "@js_bool", "bool")))
+            return NULL;
+        if ((!is_json(left) && strcmp(left, "bool") != 0) || (!is_json(right) && strcmp(right, "bool") != 0)) {
+            error_type(s, "logical operators 'and' and 'or' require bool operands");
+            return NULL;
+        }
+        return set_type(n, "bool") ? n->type_name : NULL;
+    }
+    static const char *const ops[] = { "+", "-", "*", "/", "%", "==", "!=", "<", "<=", ">", ">=", "in", "not in", NULL };
+    size_t k = 0;
+    while (ops[k] && strcmp(ops[k], op) != 0) k++;
+    if (!ops[k]) {
+        report("semantic error: operator '%s' does not work on json values\n", op);
+        s->had_error = 1;
+        return NULL;
+    }
+    if (!js_operand(s, a, left) || !js_operand(s, b, right)) return NULL;
+    char name[16];
+    if (k < 5) snprintf(name, sizeof(name), "@js_bin%s", op);
+    else if (k < 11) snprintf(name, sizeof(name), "@js_cmp%s", op);
+    else snprintf(name, sizeof(name), k == 11 ? "@js_in" : "@js_notin");
+    n->kind = AST_CALL;
+    if (!js_rename(n, name)) return NULL;
+    return set_type(n, k < 5 ? "json" : "bool") ? n->type_name : NULL;
+}
+
+/*
+ * V0.77: f(1, n=3) and the default values of def f(x: int, n: int = 2), as in Python.
+ * The children of n from first on are the arguments; the params of fn from param on
+ * (after self for a method), or the fields of a class (constructor), are what they go
+ * to.  The call is rewritten with every argument in its place, a default value being
+ * a copy of the one written in the def.  0 after an error, 1 otherwise.
+ */
+static void js_lines(AstNode *n, size_t line) {
+    if (!n || !line) return;
+    n->line = line;
+    for (size_t i = 0; i < n->child_count; i++) js_lines(n->children[i], line);
+}
+
+static int bind_arguments(Semantic *s, AstNode *n, const AstNode *fn, size_t first, size_t param, const char *shown) {
+    size_t kw = 0, positional = 0, count = 0;
+    const AstNode *params[64];
+    for (size_t i = param; i < fn->child_count && count < 64; i++) {
+        AstNode *c = fn->children[i];
+        if (c->kind == AST_PARAM || c->kind == AST_FIELD) params[count++] = c;
+    }
+    int defaults = 0;
+    for (size_t i = 0; i < count; i++) defaults |= params[i]->kind == AST_PARAM && params[i]->child_count == 1;
+    for (size_t i = first; i < n->child_count; i++) {
+        if (n->children[i]->kind == AST_KWARG) kw++;
+        else if (kw) {
+            report("semantic error: %s(): a positional argument cannot follow a named argument, as in Python\n", shown);
+            s->had_error = 1;
+            return 0;
+        } else positional++;
+    }
+    if (!kw && (!defaults || positional >= count)) return 1;      /* nothing to place: the usual checks */
+    if (positional > count) return 1;                             /* "expects N arguments" */
+    AstNode *slots[64] = { NULL };
+    for (size_t i = 0; i < positional; i++) slots[i] = n->children[first + i];
+    for (size_t i = first + positional; i < n->child_count; i++) {
+        AstNode *k = n->children[i];
+        size_t p = 0;
+        while (p < count && strcmp(params[p]->text, k->text) != 0) p++;
+        if (p == count || (p == 0 && param == 1 && !strcmp(k->text, "self"))) {
+            report("semantic error: %s() got an unexpected keyword argument '%s'\n", shown, k->text);
+            s->had_error = 1;
+            return 0;
+        }
+        if (slots[p]) {
+            report("semantic error: %s() got multiple values for argument '%s'\n", shown, k->text);
+            s->had_error = 1;
+            return 0;
+        }
+        if (k->child_count != 1) return 0;
+        slots[p] = k->children[0];
+    }
+    for (size_t p = 0; p < count; p++) {
+        if (slots[p]) continue;
+        if (params[p]->kind != AST_PARAM || params[p]->child_count != 1) {
+            report("semantic error: %s() missing required argument '%s'\n", shown, params[p]->text);
+            s->had_error = 1;
+            return 0;
+        }
+        slots[p] = ast_clone(params[p]->children[0]);
+        if (!slots[p]) return 0;
+        js_lines(slots[p], n->line);            /* json.loads(s) gives the line of the call to its errors */
+    }
+    for (size_t i = first + positional; i < n->child_count; i++) {      /* the named ones: their values moved */
+        n->children[i]->child_count = 0;
+        ast_free(n->children[i]);
+    }
+    n->child_count = first;
+    for (size_t p = 0; p < count; p++)
+        if (!ast_add_child(n, slots[p])) return 0;
+    return 1;
+}
+
+/* V0.77: after the checks, the default values are no longer needed (each call has its arguments) */
+static void drop_defaults(AstNode *program) {
+    for (size_t i = 0; i < program->child_count; i++) {
+        AstNode *fn = program->children[i];
+        if (fn->kind != AST_FUNCTION) continue;
+        for (size_t j = 0; j < fn->child_count; j++) {
+            AstNode *p = fn->children[j];
+            if (p->kind != AST_PARAM) continue;
+            for (size_t k = 0; k < p->child_count; k++) ast_free(p->children[k]);
+            p->child_count = 0;
+        }
+    }
+}
+
 static const char *expr_type_at(Semantic *s, AstNode *n) {
     if (!n) return NULL;
 
@@ -3463,6 +3844,7 @@ static const char *expr_type_at(Semantic *s, AstNode *n) {
             const char *index = expr_type(s, n->children[1]);
 
             if (base && is_tuple_type(base)) return check_tuple_index(s, n, base);          /* V0.76 */
+            if (base && is_json(base)) return check_json_index(s, n);                        /* V0.77 */
 
             if (base && is_ptr_type(base)) {           /* p[i]: no check at all */
                 if (!require_absolue(s, "reading p[i] through a ptr")) return NULL;
@@ -3616,6 +3998,11 @@ static const char *expr_type_at(Semantic *s, AstNode *n) {
                 const char *vt = find_var(s, n->text);
                 if (vt && is_fn_type(vt)) return check_fn_call(s, n, vt);
             }
+            if (n->text && n->text[0] != '@') {                   /* V0.77: len(v), int(v), str(v)... of json */
+                int handled = 0;
+                const char *jt = check_json_builtin(s, n, &handled);
+                if (handled) return jt;
+            }
             if (n->text && n->text[0] != '@') {
                 int handled = 0;
                 const char *lt = check_list_call(s, n, 0, &handled);
@@ -3623,10 +4010,11 @@ static const char *expr_type_at(Semantic *s, AstNode *n) {
             }
             if (n->text && strcmp(n->text, "zip") == 0 && !find_function(s, "zip") && !find_var(s, "zip"))
                 return check_zip(s, n);                                       /* V0.76 */
-            for (size_t i = 0; n->text && n->text[0] != '@' && i < n->child_count; i++) {
-                if (n->children[i]->kind == AST_KWARG) {
-                    report("semantic error: %s() has no argument %s= (named arguments work with sorted, sort, min and max)\n",
-                           n->text, n->children[i]->text);
+            for (size_t i = 0; n->text && n->text[0] != '@' && i < n->child_count &&
+                               !find_function(s, n->text) && !find_class(s, n->text); i++) {
+                if (n->children[i]->kind == AST_KWARG) {      /* V0.77: the functions of the program take them */
+                    report("semantic error: %s() has no argument %s= (named arguments work with the functions of the "
+                           "program, sorted, sort, min and max)\n", n->text, n->children[i]->text);
                     s->had_error = 1;
                     return NULL;
                 }
@@ -3751,6 +4139,7 @@ static const char *expr_type_at(Semantic *s, AstNode *n) {
 
             const AstNode *cls = find_class(s, n->text);
             if (cls) {
+                if (!bind_arguments(s, n, cls, 0, 0, shown_name(cls->text))) return NULL;     /* V0.77 */
                 if (n->child_count != cls->child_count) {
                     report("semantic error: class '%s' constructor expects %zu argument(s), got %zu\n",
                             n->text, cls->child_count, n->child_count);
@@ -3811,6 +4200,7 @@ static const char *expr_type_at(Semantic *s, AstNode *n) {
                 s->had_error = 1;
                 return NULL;
             }
+            if (!bind_arguments(s, n, fn, 0, 0, shown_name(n->text))) return NULL;          /* V0.77 */
             if (n->child_count != param_count) {
                 report("semantic error: function '%s' expects %zu argument(s), got %zu\n",
                         n->text, param_count, n->child_count);
@@ -3841,6 +4231,7 @@ static const char *expr_type_at(Semantic *s, AstNode *n) {
             if (n->child_count < 1 || !n->text) return NULL;
             const char *receiver = expr_type(s, n->children[0]);
             if (receiver && strcmp(receiver, "string") == 0) return check_text_method(s, n);   /* V0.72 */
+            if (receiver && is_json(receiver)) return check_json_method(s, n);                 /* V0.77 */
             if (receiver && is_dict_type(receiver)) {                                          /* V0.76 */
                 int handled = 0;
                 const char *dt = check_dict_method(s, n, receiver, &handled);
@@ -3896,6 +4287,11 @@ static const char *expr_type_at(Semantic *s, AstNode *n) {
             }
 
             size_t param_count = fn->child_count ? fn->child_count - 1 : 0; /* includes self */
+            {                                                                  /* V0.77: v.f(1, n=2) */
+                char shown[256];
+                snprintf(shown, sizeof(shown), "%s.%s", shown_name(cls->text), n->text);
+                if (!bind_arguments(s, n, fn, 1, 1, shown)) { free(mangled); return NULL; }
+            }
             if (n->child_count != param_count) {
                 report("semantic error: method '%s.%s' expects %zu argument(s), got %zu\n",
                         cls->text, n->text, param_count - 1, n->child_count - 1);
@@ -3933,6 +4329,14 @@ static const char *expr_type_at(Semantic *s, AstNode *n) {
             if (is_int_literal(n)) return type_int_literal(s, n, "int");   /* -9223372036854775808 fits */
             const char *operand = expr_type(s, n->children[0]);
             if (!operand) return NULL;
+            if (is_json(operand) && strcmp(n->text, "-") == 0) {            /* V0.77: -v, not v of json */
+                n->kind = AST_CALL;
+                return js_rename(n, "@js_neg") && set_type(n, "json") ? n->type_name : NULL;
+            }
+            if (is_json(operand) && strcmp(n->text, "not") == 0) {
+                if (!js_wrap(n->children[0], "@js_bool", "bool")) return NULL;
+                operand = "bool";
+            }
             if (is_measure(operand)) {                                       /* V0.53: -m */
                 if (strcmp(n->text, "-") != 0) { error_type(s, "a measure only takes the unary operator '-'"); return NULL; }
                 return set_type(n, "measure") ? n->type_name : NULL;
@@ -4131,6 +4535,10 @@ static int check_stmt_at(Semantic *s, AstNode *n) {
                 error_type(s, "a tuple cannot be changed, as in Python: build a new one, t = (a, b)");
                 return 0;
             }
+            if (is_json(base)) {                                     /* V0.77: d["k"] = x */
+                AstNode *target = n->text ? js_variable(n) : n->children[2];
+                return target && check_json_store(s, n, target, n->children[0], n->children[1]);
+            }
             if (strcmp(base, "string") == 0) {                     /* V0.72 */
                 error_type(s, "a string cannot be changed in place, as in Python: build a new one, "
                               "s[0:i] + c + s[i + 1:]");
@@ -4204,7 +4612,7 @@ static int check_stmt_at(Semantic *s, AstNode *n) {
             if (n->child_count != 3 && n->child_count != 4) return 0;
             const char *base = write_target_type(s, n, 3, "assignment to");
             if (!base) return 0;
-            if (is_list_type(base) || is_dict_type(base)) {
+            if (is_list_type(base) || is_dict_type(base) || is_json(base)) {
                 /* V0.74: grid[i][j] = v on a list of lists (or d["a"]["b"] = v): (grid[i])[j] = v */
                 AstNode *target = n->text ? ast_new(AST_IDENTIFIER, n->text, strlen(n->text)) : n->children[3];
                 AstNode *row = ast_new(AST_INDEX, NULL, 0);
@@ -4253,6 +4661,10 @@ static int check_stmt_at(Semantic *s, AstNode *n) {
                                 "address(%s) points to\n", n->text, n->text);
                 s->had_error = 1;
                 return 0;
+            }
+            if (is_json(base)) {                                     /* V0.77: v.append(x) */
+                AstNode *target = n->text ? js_variable(n) : n->children[1];
+                return target && check_json_store(s, n, target, NULL, n->children[0]);
             }
             if (!is_list_type(base)) {
                 report("semantic error: append() expects a list, got %s\n", base);
@@ -4323,7 +4735,7 @@ static int check_stmt_at(Semantic *s, AstNode *n) {
         case AST_PRINT: {
             const char *type = expr_type(s, n->children[0]);
             if (!type) return 0;
-            if (!machine_bits(type) && !is_float_type(type) && !is_measure(type) &&
+            if (!machine_bits(type) && !is_float_type(type) && !is_measure(type) && !is_json(type) &&
                 strcmp(type, "bool") != 0 && strcmp(type, "string") != 0 && !is_big(type) &&
                 strcmp(type, "bigint") != 0 && strcmp(type, "bigfloat") != 0) {
                 error_type(s, "print() received an unsupported type");
@@ -4333,6 +4745,7 @@ static int check_stmt_at(Semantic *s, AstNode *n) {
         }
         case AST_IF: {
             const char *cond = expr_type(s, n->children[0]);
+            if (is_json(cond)) cond = js_wrap(n->children[0], "@js_bool", "bool") ? "bool" : NULL;     /* V0.77 */
             if (!cond || strcmp(cond, "bool") != 0) {
                 error_type(s, "if condition must be bool");
                 return 0;
@@ -4348,6 +4761,7 @@ static int check_stmt_at(Semantic *s, AstNode *n) {
         }
         case AST_WHILE: {
             const char *cond = expr_type(s, n->children[0]);
+            if (is_json(cond)) cond = js_wrap(n->children[0], "@js_bool", "bool") ? "bool" : NULL;     /* V0.77 */
             if (!cond || strcmp(cond, "bool") != 0) {
                 error_type(s, "while condition must be bool");
                 return 0;
@@ -4375,6 +4789,7 @@ static int check_stmt_at(Semantic *s, AstNode *n) {
             const char *element = list_element_type(list);
             if (is_dict_type(list)) element = dict_key_type(list);  /* for k in d: the keys, in order */
             if (strcmp(list, "string") == 0) element = "string";    /* V0.72: for c in s, its characters */
+            if (is_json(list)) element = "json";                     /* V0.77: elements, keys or characters */
             if (!element) {
                 char message[160];
                 if (is_matrix_type(list)) {
@@ -4499,6 +4914,11 @@ static AstNode *zero_value(const char *type) {
     if (strcmp(type, "string") == 0) return ast_new(AST_STRING, "", 0);
     if (is_list_type(type)) return ast_new(AST_LIST, NULL, 0);
     if (is_dict_type(type)) return ast_new(AST_DICT, NULL, 0);
+    if (strcmp(type, "json") == 0) {                             /* V0.77: Python's None */
+        AstNode *none = ast_new(AST_CALL, "@js_null", 8);
+        if (none && !ast_set_type(none, "json", 4)) { ast_free(none); return NULL; }
+        return none;
+    }
     return NULL;
 }
 
@@ -4710,6 +5130,7 @@ int semantic_check(AstNode *program) {
         if (decl->kind == AST_FUNCTION && !check_function(&s, decl)) break;
     }
 
+    if (!s.had_error) drop_defaults(program);       /* V0.77 */
 done:
     while (s.var_count > 0) free(s.vars[--s.var_count].name);
     free(s.vars);

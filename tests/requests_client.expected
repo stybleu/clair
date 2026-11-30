@@ -1,0 +1,37 @@
+200
+1
+OK
+BASE/echo?q=clair+web&n=2&liste=1&liste=2&e=%C3%A9t%C3%A9
+application/json
+application/json
+GET
+{'e': 'été', 'liste': '1', 'n': '2', 'q': 'clair web'}
+oui
+POST
+application/json
+{"a": 1, "b": [true, null], "c": "\u00e9"}
+[True, None]
+application/x-www-form-urlencoded
+{'nom': 'Ada Lovelace', 'x': 'été & co'}
+du texte brut
+text/plain
+[1, 2, 3]
+{'k': 'v'}
+DELETE
+200
+0
+{'via': 'request'}
+Basic YWRhOnNlY3JldA==
+200
+BASE/echo?depuis=redirection
+{'depuis': 'redirection'}
+302
+/echo?depuis=redirection
+404
+0
+Not Found
+été
+oui
+1
+0
+fin

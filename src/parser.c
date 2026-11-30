@@ -311,8 +311,8 @@ static AstNode *parse_atom(Parser *p) {
         return ast_new(AST_IDENTIFIER, t.start, t.length);
     }
 
-    /* conversions int(x) and float(x) */
-    if ((t.kind == TOKEN_INT || t.kind == TOKEN_FLOAT) ) {
+    /* conversions int(x) and float(x) ; V0.77: bool(x), its truth as in Python */
+    if (t.kind == TOKEN_INT || t.kind == TOKEN_FLOAT || t.kind == TOKEN_BOOL) {
         next(p);
         if (p->current.kind == TOKEN_LPAREN) return parse_call_after_name(p, t);
         fprintf(stderr, "parse error at %zu:%zu: expected '(' after %s\n",
@@ -2243,6 +2243,7 @@ static AstNode *parse_function_impl(Parser *p, const char *owner, size_t owner_l
     }
 
     if (parens && p->current.kind != TOKEN_RPAREN) {
+        int defaults = 0;
         for (;;) {
             Token param_name = p->current;
             if (!expect(p, TOKEN_IDENTIFIER, "parameter name")) { ast_free(fn); return NULL; }
@@ -2250,6 +2251,20 @@ static AstNode *parse_function_impl(Parser *p, const char *owner, size_t owner_l
             AstNode *param = ast_new(AST_PARAM, param_name.start, param_name.length);
             if (!param) { ast_free(fn); return NULL; }
             if (!parse_and_set_type(p, param)) { ast_free(param); ast_free(fn); return NULL; }
+            /* V0.77: def f(x: int, n: int = 2), its value when the call does not give it, as in Python */
+            if (p->current.kind == TOKEN_EQUAL) {
+                next(p);
+                AstNode *value = parse_expression(p);
+                if (!value || !ast_add_child(param, value)) { ast_free(value); ast_free(param); ast_free(fn); return NULL; }
+                defaults = 1;
+            } else if (defaults) {
+                fprintf(stderr, "parse error at %zu:%zu: parameter %.*s needs a default value: it follows one that has "
+                        "one, as in Python\n", param_name.line, param_name.column, (int)param_name.length, param_name.start);
+                p->had_error = 1;
+                ast_free(param);
+                ast_free(fn);
+                return NULL;
+            }
 
             if (!ast_add_child(fn, param)) {
                 ast_free(param);

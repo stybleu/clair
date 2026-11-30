@@ -744,7 +744,7 @@ expect_compile_error invalid_fn_type "a function def(float) -> float is expected
 expect_compile_error invalid_sort_objects "sorted() compares numbers, texts, booleans or tuples of them; a list of Point needs key= (key=lambda p: p.x)"
 expect_compile_error invalid_sort_kwarg "sorted() has no argument cle="
 expect_compile_error invalid_call_value "xs is a list[int], not a function: it cannot be called"
-expect_compile_error invalid_kwarg_user "aire() has no argument largeur= (named arguments work with sorted, sort, min and max)"
+expect_compile_error invalid_kwarg_user "aire() got an unexpected keyword argument 'profondeur'"
 expect_runtime_error min_empty_runtime '4' 'Clair runtime error: min() iterable argument is empty (line 6)'
 # V0.76 : les tuples ; compares a Python, puis avec ASan et UBSan
 ./build/clair tests/tuples.cl -o build/test_tuples
@@ -761,6 +761,34 @@ expect_compile_error invalid_dict_get "get() expects a key and a default value, 
 expect_compile_error invalid_tuple_key "a tuple key of a dictionary holds int and bool only, like (x, y); got tuple[string,int]"
 expect_runtime_error partition_empty_runtime 'b' 'Clair runtime error: empty separator (line 5)'
 expect_runtime_error dict_changed_runtime 'a' 'Clair runtime error: dictionary changed size during iteration'
+# V0.77 : les arguments nommes et les valeurs par defaut, le module json ; compares a Python, puis avec ASan et UBSan
+for t in arguments_nommes json_valeurs; do
+    ./build/clair tests/$t.cl -o build/test_$t
+    [ "$(./build/test_$t)" = "$(cat tests/$t.expected)" ]
+    clang -std=c11 -O1 -g -fwrapv -fsanitize=address,undefined -fno-sanitize-recover=all -w build/test_$t.generated.c -o build/test_${t}_san -lm -pthread
+    [ "$(./build/test_${t}_san)" = "$(cat tests/$t.expected)" ]
+done
+grep -Fq 'clair_json_loads(' build/test_json_valeurs.generated.c
+printf '%s\n' 'arguments_nommes.cl : OK -> def f(x, n: int = 2), f(n=3, x=5), methodes et constructeurs, identique a Python, sans erreur memoire (ASan)'
+printf '%s\n' 'json_valeurs.cl : OK -> json.loads et json.dumps (indent, sort_keys, ensure_ascii), d["k"], for, in, get, items, + - * / %, comparaisons, conversions, nombres et textes ecrits comme Python, 2 000 objets, identique a Python, sans erreur memoire (ASan)'
+expect_compile_error invalid_argument_manquant "salue() missing required argument 'nom'"
+expect_compile_error invalid_json_methode "a json value has no method 'pop' (it has get, keys, values, items, append, and the methods of a text)"
+expect_compile_error invalid_json_cle 'a json value is read with a text (d["key"]) or an int (xs[0]), got float'
+expect_compile_error invalid_json_objet "cannot initialize json 'v' with Point"
+expect_runtime_error json_cle_runtime '1' "Clair runtime error: KeyError: 'b' (line 7)"
+expect_runtime_error json_texte_runtime 'debut' "Clair runtime error: JSONDecodeError: Expecting ':' delimiter: line 2 column 6 (char 14) (line 6)"
+expect_runtime_error json_type_runtime '' 'Clair runtime error: the json value is a str, not an int (int(x) converts it) (line 6)'
+# V0.77 : le module requests, contre un serveur web de Clair (sans libcurl : saute)
+if ! bash tests/run_requests.sh > build/requests.log 2>&1; then
+    printf '%s\n' 'requests : ECHEC' >&2
+    tail -n 12 build/requests.log >&2
+    exit 1
+fi
+if grep -q '^SAUTE' build/requests.log; then
+    printf '%s\n' 'requests_client.cl : SAUTE -> libcurl absente (pkg install libcurl)'
+else
+    printf '%s\n' 'requests_client.cl : OK -> get, post, put, patch, delete, head, params, headers, json, data, auth, redirections, statut, raise_for_status, ConnectionError a sa ligne, identique a Python (requests)'
+fi
 expect_compile_error invalid_in_type "'in' cannot look for float in list[int]: convert it first, e.g. int(x)"
 expect_compile_error invalid_in_right "'in' needs a list, a string or a dictionary on the right, got int"
 expect_compile_error invalid_comprehension_list "[... for ...] makes a list of numbers, bool, strings, objects, lists or dictionaries, got bigint"
