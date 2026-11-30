@@ -1,0 +1,11 @@
+date : 2026-11-30T08:08:56Z
+titre : mise a jour V0.78 (echec)
+clair : ed8906c feat(langage): les tuples comme Python (return x, y, let a, b 
+processeur : aarch64, coeurs : 8
+android : 13
+clang : clang version 21.1.8
+--- resultat
+ECHEC : la V0.77 n'est pas encore la : colle d'abord ses trois blocs (page Clair V0.77), puis ces deux blocs
+--- erreurs
+--- compilation
+--- tests
