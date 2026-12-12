@@ -408,6 +408,79 @@ version 2 : x/y
 docs : v/deux/x
 404 Not Found
 
+### V0.79 : {% for a, b in nom %}, web.add_row, web.rows, web.save_rows
+200 OK
+content-type: text/html; charset=utf-8
+content-length: 1
+
+
+
+302 Found
+content-type: text/plain; charset=utf-8
+302 Found
+302 Found
+200 OK
+content-type: text/html; charset=utf-8
+content-length: 290
+
+<p>Ada Lovelace : 36 (2) [un Ada Lovelace] [deux Ada Lovelace]</p>
+<p>Léo &lt;b&gt; :  (2) [un Léo &lt;b&gt;] [deux Léo &lt;b&gt;]</p>
+<p>Grace Hopper : 85 (2) [un Grace Hopper] [deux Grace Hopper]</p>
+<pre>Ada Lovelace	36	2</pre><pre>Léo &lt;b&gt;		2</pre><pre>Grace Hopper	85	2</pre>
+
+302 Found
+<p>Grace Hopper : 85 (2) [un Grace Hopper] [deux Grace Hopper]</p>
+<pre>Léo &lt;b&gt;		2</pre><pre>Grace Hopper	85	2</pre>
+
+500 Internal Server Error
+content-type: text/html; charset=utf-8
+content-length: 347
+
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>500 Internal Server Error</title>
+<h1>500 Internal Server Error</h1>
+<pre>Clair runtime error: template colonnes.html, line 1: the line 2 of gens has 1 value (cut at its tabs), the {% for %} takes 3: web.row() and web.table() write such lines</pre>
+
+500 Internal Server Error
+content-type: text/html; charset=utf-8
+content-length: 264
+
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>500 Internal Server Error</title>
+<h1>500 Internal Server Error</h1>
+<pre>Clair runtime error: template colonnes_mal.html, line 2: a is twice in this {% for %}</pre>
+
+### V0.80 : try dans une route, raise pas attrape
+200 OK
+content-type: text/html; charset=utf-8
+content-length: 9
+
+nombre 42
+200 OK
+content-type: text/html; charset=utf-8
+content-length: 61
+
+pas un nombre : invalid literal for int() with base 10: 'abc'
+500 Internal Server Error
+content-type: text/html; charset=utf-8
+content-length: 236
+
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>500 Internal Server Error</title>
+<h1>500 Internal Server Error</h1>
+<pre>Clair runtime error: PermissionError: interdit (line 237)</pre>
+
+200 OK
+content-type: text/html; charset=utf-8
+content-length: 9
+
+nombre 10
 ### memoire
 300
 200 OK

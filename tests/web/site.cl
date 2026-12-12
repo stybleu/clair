@@ -183,6 +183,60 @@ def docs_version(n: int, reste: string) -> string {
     return "version " + str(n) + " : " + reste
 }
 
+// V0.79 : des lignes en colonnes, gardees dans data/ (web.add_row, web.rows, web.save_rows)
+// et montrees par {% for a, b, c in nom %} (web.table)
+@web.route("/colonnes", "GET POST")
+def colonnes(req: Request) -> Response {
+    if req.method == "POST" {
+        web.add_row("gens", [req.field("nom", ""), req.field("age", "")])
+        return web.redirect("/colonnes")
+    }
+    let rangs: list[list[string]] = []
+    for r in web.rows("gens") {
+        rangs.append([r[0], r[1], str(len(r))])
+    }
+    return web.html(web.page("colonnes.html", {"gens": web.table(rangs), "titre": "un\ndeux"}))
+}
+
+@web.route("/colonnes/sans-ada", "POST")
+def colonnes_sans_ada() -> Response {
+    let garde: list[list[string]] = []
+    for r in web.rows("gens") {
+        if r[0] != "Ada Lovelace" {
+            garde.append(r)
+        }
+    }
+    web.save_rows("gens", garde)
+    return web.redirect("/colonnes")
+}
+
+@web.route("/colonnes/faux")
+def colonnes_faux() -> string {
+    return web.page("colonnes.html", {"gens": "a\tb\tc\nseul\n"})
+}
+
+@web.route("/colonnes/mal")
+def colonnes_mal() -> string {
+    return web.page("colonnes_mal.html", {})
+}
+
+// V0.80 : un try dans une route ; une erreur levée et pas attrapée donne la page 500, le serveur continue
+@web.route("/essai/<texte>")
+def essai(texte: string) -> string {
+    try {
+        return "nombre " + str(int(texte) * 2)
+    } except ValueError as e {
+        return "pas un nombre : " + e
+    } finally {
+        print("essai " + texte)
+    }
+}
+
+@web.route("/leve")
+def leve() -> string {
+    raise PermissionError("interdit")
+}
+
 def main() -> int {
     web.run(int(input()))
     return 0

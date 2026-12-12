@@ -954,10 +954,9 @@ grep -Fq 'if (lo >= hi || (lo >= 0 && xs->len <= (size_t)INT64_MAX && hi < (int6
 printf '%s\n' 'boucles_bornes.cl : OK -> for j in range(i + 1, n) et while lo < hi verifies une seule fois'
 expect_runtime_error triangle_bounds_runtime '' 'Clair runtime error: list index 3 out of bounds for length 3'
 expect_runtime_error two_ends_bounds_runtime '1' 'Clair runtime error: list index 3 out of bounds for length 3'
-expect_compile_error invalid_format_spec 'format(x, ".3x"): write [width][.precision] then f, e, g or d'
-expect_compile_error invalid_format_int_d "format(x, \"d\"): 'd' writes an integer: use .Nf for a float"
-expect_compile_error invalid_format_dynamic 'argument 2 of format() must be written in the program'
-expect_compile_error invalid_str_list 'str() cannot write list[int]'
+expect_compile_error invalid_format_spec "format \".3x\": Unknown format code 'x' for object of type 'float'"
+expect_compile_error invalid_format_int_d "format \"d\": Unknown format code 'd' for object of type 'float' (.0f writes it without decimals)"
+expect_compile_error invalid_str_objet 'str() cannot write P'
 
 # V0.44 : bigint avec int, indices qui montent et descendent prouves une fois
 ./build/clair tests/bigint_avec_int.cl -o build/test_bigint_avec_int
@@ -1164,6 +1163,55 @@ expect_compile_error invalid_web_methode "web error: unknown method 'FETCH' in @
 expect_compile_error invalid_web_path_milieu 'web error: <path:x> takes the rest of the path: it is the last part of "/a/<path:x>/b" (line 3)'
 expect_compile_error invalid_web_path_type 'web error: the parameter x of f() is the rest of the path (<path:x>): it is a string, not int (line 3)'
 
+# V0.80 : try / except / else / finally, raise, None
+./build/clair tests/try_except.cl -o build/test_try_except
+code_try=0
+./build/test_try_except > build/try_except.out 2> build/try_except.err || code_try=$?
+if [ "$code_try" != 1 ] || [ "$(cat build/try_except.out)" != "$(cat tests/try_except.expected)" ] ||
+   [ "$(cat build/try_except.err)" != 'Clair runtime error: SoldeError: le solde est faux (line 266)' ]; then
+    printf '%s\n' "try_except.cl : ECHEC (code $code_try)" >&2
+    diff tests/try_except.expected build/try_except.out | head -n 12 >&2
+    head -n 3 build/try_except.err >&2
+    exit 1
+fi
+code_try=0
+./build/test_try_except stop > /dev/null 2>&1 || code_try=$?
+[ "$code_try" = 3 ] || { printf '%s\n' "try_except.cl : ECHEC (os.exit dans un try : code $code_try)" >&2; exit 1; }
+printf '%s\n' 'try_except.cl : OK -> erreurs de Clair attrapees avec leur famille (IndexError, KeyError, ZeroDivisionError, ValueError, TypeError), as e, else, finally avec return break continue, try dans un try, raise et raise seul, grands nombres, lambda, matrices, erreurs de json, None des valeurs json, os.exit non attrape, erreur non attrapee'
+expect_compile_error invalid_try_sans_except 'a try needs an except { } or a finally { } after it'
+expect_compile_error invalid_except_nom 'except Bidule: not the name of an error'
+expect_compile_error invalid_raise_seul 'raise alone gives again the error of an except'
+expect_compile_error invalid_raise_message 'raise ValueError(message): the message is a string'
+expect_compile_error invalid_except_seul 'except goes right after the } of a try'
+expect_compile_error invalid_is_int 'int is never None in Clair'
+expect_compile_error invalid_none_int 'None where int is expected'
+
+# V0.81 : f-strings, format() et repr() comme Python, textes entre ' '
+./build/clair tests/fstrings.cl -o build/test_fstrings
+./build/test_fstrings > build/fstrings.out
+if [ "$(cat build/fstrings.out)" != "$(cat tests/fstrings.expected)" ]; then
+    printf '%s\n' "fstrings.cl : ECHEC" >&2
+    diff tests/fstrings.expected build/fstrings.out | head -n 12 >&2
+    exit 1
+fi
+fs_python=""
+if command -v python3 > /dev/null 2>&1 && python3 -c 'import sys; sys.exit(sys.version_info < (3, 12))' 2> /dev/null; then
+    python3 tests/fstrings.py > build/fstrings_python.out
+    if [ "$(cat build/fstrings_python.out)" != "$(sed -n '/^--- Clair seul$/q;p' build/fstrings.out)" ]; then
+        printf '%s\n' "fstrings.cl : ECHEC (pas comme Python)" >&2
+        diff build/fstrings_python.out build/fstrings.out | head -n 12 >&2
+        exit 1
+    fi
+    fs_python=", $(wc -l < build/fstrings_python.out) lignes identiques a Python"
+fi
+printf '%s\n' "fstrings.cl : OK -> valeurs, =, !r, entiers (b o x c , _ 0), floats (f e g % z), textes (largeur en caracteres, remplissage UTF-8), format calcule, listes, dictionnaires, tuples, json selon son genre, format(), repr(), str(liste), bigint, u64, float32, measure$fs_python"
+expect_compile_error invalid_fstring_vide "f-string: valid expression required before '}'"
+expect_compile_error invalid_fstring_accolade "f-string: single '}' is not allowed"
+expect_compile_error invalid_fstring_format 'format ".2d": Precision not allowed in integer format specifier'
+expect_compile_error invalid_fstring_objet 'an f-string cannot write an object P: write its fields'
+expect_compile_error invalid_fstring_ferme 'f-string: a { has no } before the end of the line'
+expect_compile_error invalid_fstring_conversion 'f-string: !a is not in Clair'
+
 # V0.56 : le module os (programmes, fichiers, dossiers, temps)
 ./build/clair tests/os_module.cl -o build/test_os_module
 rm -rf build/os_test
@@ -1175,7 +1223,24 @@ if [ "$code_os" != 4 ] || [ "$(cat build/os_module.out)" != "$(cat tests/os_modu
     diff tests/os_module.expected build/os_module.out | head -n 10 >&2
     exit 1
 fi
-printf '%s\n' 'os_module.cl : OK -> arguments, os.run, os.shell, entree donnee, programme absent, dossiers, copie, chemins, environnement, temps, programme suivi pendant qu il tourne, arrete, os.exit'
+printf '%s\n' 'os_module.cl : OK -> arguments, os.run, os.shell, entree donnee, programme absent, dossiers, copie, chemins, environnement, temps, os.strftime, programme suivi pendant qu il tourne, arrete, os.exit'
+
+# V0.79.1 : le module pdf (tests/pdf/, faits par tests/pdf/fabriquer.py)
+./build/clair tests/pdf_module.cl -o build/test_pdf_module
+./build/test_pdf_module > build/pdf_module.out
+if [ "$(cat build/pdf_module.out)" != "$(cat tests/pdf_module.expected)" ]; then
+    printf '%s\n' 'pdf_module.cl : ECHEC' >&2
+    diff tests/pdf_module.expected build/pdf_module.out | head -n 12 >&2
+    exit 1
+fi
+printf '%s\n' 'pdf_module.cl : OK -> releves (Type1, TrueType, Type0 de Chrome), colonnes gardees, filtres Flate LZW ASCII85 ASCIIHex RunLength, formulaire, page tournee, RC4 40 et 128, AES 128 et 256, flux d objets, table abimee, mot de passe et fichier faux refuses'
+
+# V0.79 : l'exemple du budget (web, {% for a, b in x %}, web.add_row, web.rows, web.save_rows, os.strftime) ; V0.79.1 : import d'un releve PDF
+if ! bash tests/run_budget.sh > build/budget.log 2>&1; then
+    cat build/budget.log >&2
+    exit 1
+fi
+printf '%s\n' 'exemples/budget : OK -> salaire et depenses, mois, categories, montant refuse, suppression, export pour un tableur, releve PDF importe (doublons, colonne Solde, montants signes, fichiers refuses), solde du compte et report, controle avec la banque, bilan de l annee'
 ./build/clair exemples/os/lancer.cl -o build/lancer
 out_lancer="$(CLAIR="$ROOT/build/clair" ./build/lancer tests/hello.cl)"
 printf '%s\n' "$out_lancer" | grep -Fxq 'Hello from Clair'
@@ -1355,10 +1420,10 @@ printf '%s\n' 'nbody_relativite.cl : OK -> relativite generale : Mercure tourne 
 ./build/clair tests/gui_sans_sdl.cl -o build/test_gui_sans_sdl
 rm -rf build/gui_test
 mkdir -p build/gui_test
-if (cd build/gui_test && CLAIR_SDL3=none ../test_gui_sans_sdl > sans.out 2> sans.err); then gui_echec gui_sans_sdl.cl "aurait du s'arreter"; fi
+if (cd build/gui_test && CLAIR_GUI=sdl CLAIR_SDL3=none ../test_gui_sans_sdl > sans.out 2> sans.err); then gui_echec gui_sans_sdl.cl "aurait du s'arreter"; fi
 [ "$(cat build/gui_test/sans.out)" = 0 ] && grep -Fq 'Clair runtime error: gui needs SDL3 (libSDL3.so.0 not found).' build/gui_test/sans.err || gui_echec gui_sans_sdl.cl "message : $(cat build/gui_test/sans.err)"
 gui_evenements='1:down:40:95;2:up:40:95;2:keydown:0:0:espace;3:keyup:0:0:espace'
-if (cd build/gui_test && SDL_VIDEO_DRIVER=offscreen CLAIR_GUI_FRAMES=4 CLAIR_GUI_EVENTS="$gui_evenements" ../test_gui_module > gui.out 2> gui.err); then
+if (cd build/gui_test && CLAIR_GUI=sdl SDL_VIDEO_DRIVER=offscreen CLAIR_GUI_FRAMES=4 CLAIR_GUI_EVENTS="$gui_evenements" ../test_gui_module > gui.out 2> gui.err); then
     gui_ok=1
 else
     grep -q 'gui: no screen\|gui: cannot open the window' build/gui_test/gui.err || gui_echec gui_module.cl "$(tail -n 3 build/gui_test/gui.err)"
@@ -1370,18 +1435,114 @@ elif [ "$gui_ok" = 0 ]; then
     printf '%s\n' "gui_module.cl : SAUTE -> SDL3 n'ouvre pas de fenetre sans ecran : $(head -n 1 build/gui_test/gui.err)"
 else
     cmp -s build/gui_test/gui.out tests/gui_module.expected || { diff tests/gui_module.expected build/gui_test/gui.out | head -n 6 >&2; gui_echec gui_module.cl "sortie"; }
-    (cd build/gui_test && SDL_VIDEO_DRIVER=offscreen CLAIR_GUI_FRAMES=40 CLAIR_GUI_EVENTS='5:down:50:560;6:up:50:560;10:down:50:560;11:up:50:560;20:down:748:560;21:up:748:560' ../test_nbody_fenetre > fenetre.out 2> fenetre.err) || gui_echec nbody_fenetre.cl "$(tail -n 3 build/gui_test/fenetre.err)"
+    (cd build/gui_test && CLAIR_GUI=sdl SDL_VIDEO_DRIVER=offscreen CLAIR_GUI_FRAMES=40 CLAIR_GUI_EVENTS='5:down:50:560;6:up:50:560;10:down:50:560;11:up:50:560;20:down:748:560;21:up:748:560' ../test_nbody_fenetre > fenetre.out 2> fenetre.err) || gui_echec nbody_fenetre.cl "$(tail -n 3 build/gui_test/fenetre.err)"
     cmp -s build/gui_test/fenetre.out tests/nbody_fenetre.expected || { diff tests/nbody_fenetre.expected build/gui_test/fenetre.out | head -n 6 >&2; gui_echec nbody_fenetre.cl "sortie"; }
-    (cd build/gui_test && SDL_VIDEO_DRIVER=offscreen CLAIR_GUI_FRAMES=30 ../test_nbody_ias15_fenetre > ias15.out 2> ias15.err) || gui_echec nbody_ias15_fenetre.cl "$(tail -n 3 build/gui_test/ias15.err)"
+    (cd build/gui_test && CLAIR_GUI=sdl SDL_VIDEO_DRIVER=offscreen CLAIR_GUI_FRAMES=30 ../test_nbody_ias15_fenetre > ias15.out 2> ias15.err) || gui_echec nbody_ias15_fenetre.cl "$(tail -n 3 build/gui_test/ias15.err)"
     cmp -s build/gui_test/ias15.out tests/nbody_ias15_fenetre.expected || { diff tests/nbody_ias15_fenetre.expected build/gui_test/ias15.out | head -n 6 >&2; gui_echec nbody_ias15_fenetre.cl "sortie"; }
-    (cd build/gui_test && SDL_VIDEO_DRIVER=offscreen CLAIR_GUI_FRAMES=40 CLAIR_NBODY_THREAD=1 ../test_nbody_fil > fil.out 2> fil.err) || gui_echec nbody_fil.cl "$(tail -n 3 build/gui_test/fil.err)"
+    (cd build/gui_test && CLAIR_GUI=sdl SDL_VIDEO_DRIVER=offscreen CLAIR_GUI_FRAMES=40 CLAIR_NBODY_THREAD=1 ../test_nbody_fil > fil.out 2> fil.err) || gui_echec nbody_fil.cl "$(tail -n 3 build/gui_test/fil.err)"
     cmp -s build/gui_test/fil.out tests/nbody_fil.expected || { diff tests/nbody_fil.expected build/gui_test/fil.out | head -n 6 >&2; gui_echec nbody_fil.cl "sortie"; }
     printf '%s\n' 'gui_module.cl : OK -> fenetre, rectangle, disque, anneau, ligne, polygone, lettres accentuees, bouton touche, touche espace, copie BMP et PNG, image dessinee et tournee, deuxieme fenetre ; nbody : fenetre, Pause, Lecture, Quitter, systeme solaire avec IAS15 et WHFast, amas de 2 000 etoiles avec l arbre, calcul dans un fil a part (avec MERCURIUS)'
+fi
+# V0.82 : la fenetre dans le navigateur ; tests/gui_web_client.c joue le role de la page (sans Chrome)
+clang -std=c11 -Wall -Wextra -O1 -D_DEFAULT_SOURCE tests/gui_web_client.c -o build/gui_web_client 2> build/gui_web_client.err || gui_echec tests/gui_web_client.c "$(grep -m 2 error build/gui_web_client.err)"
+./build/clair tests/gui_web.cl -o build/test_gui_web
+./build/clair exemples/fourmis/fourmis.cl -o build/test_fourmis
+rm -rf build/gui_web_test
+mkdir -p build/gui_web_test
+(cd build/gui_web_test && CLAIR_GUI=navigateur CLAIR_GUI_FRAMES=12 GUI_CLIENT_OUT=client.out \
+    GUI_CLIENT_EVENTS='3:d 40 95 1;4:u 40 95 1;4:k Space;5:K Space;6:t %C3%A9t%C3%A9;7:r 500 700;9:d 40 95 1;9:u 40 95 1' \
+    CLAIR_GUI_OPEN='../gui_web_client "$1"' ../test_gui_web > web.out 2> web.err) || gui_echec gui_web.cl "$(tail -n 2 build/gui_web_test/web.err)"
+cmp -s build/gui_web_test/web.out tests/gui_web.expected || { diff tests/gui_web.expected build/gui_web_test/web.out | head -n 6 >&2; gui_echec gui_web.cl "sortie"; }
+cmp -s build/gui_web_test/client.out tests/gui_web_client.expected || { diff tests/gui_web_client.expected build/gui_web_test/client.out | head -n 6 >&2; gui_echec gui_web.cl "ce que la page a recu"; }
+(cd build/gui_web_test && CLAIR_GUI=navigateur CLAIR_GUI_FRAMES=400 GUI_CLIENT_OUT=fourmis_client.out \
+    GUI_CLIENT_EVENTS='10:d 290 830 1;11:u 290 830 1;20:d 200 300 1;21:u 200 300 1;30:d 200 400 1;31:m 260 300;32:u 260 300 1' \
+    CLAIR_GUI_OPEN='../gui_web_client "$1"' ../test_fourmis > fourmis.out 2> fourmis.err) || gui_echec fourmis.cl "$(tail -n 2 build/gui_web_test/fourmis.err)"
+awk -F'[ ,]+' '{ if ($2 != 1576 || $4 != 8 || $6 < 100 || $8 < 1) exit 1 }' build/gui_web_test/fourmis.out || gui_echec fourmis.cl "$(cat build/gui_web_test/fourmis.out)"
+grep -q 'fin du programme' build/gui_web_test/fourmis_client.out || gui_echec fourmis.cl "$(cat build/gui_web_test/fourmis_client.out)"
+printf '%s\n' "gui_web.cl : OK -> fenetre dans le navigateur : page, taille de la page, clic sur un bouton (et un clic rapide, appui et relachement dans la meme image), touche espace, texte tape, page tournee, pixels lus, copies PNG et BMP relues, images envoyees a la page ; fourmis.cl : $(cat build/gui_web_test/fourmis.out)"
+# sur un ordinateur ou Chrome et Playwright sont la : le test de la fenetre de SDL3, dans un vrai Chrome
+if command -v node > /dev/null 2>&1 && [ -d "$(npm root -g 2>/dev/null)/playwright" ] && { [ -x /usr/bin/google-chrome ] || [ -x /usr/bin/chromium ]; }; then
+    (cd build/gui_test && NODE_PATH="$(npm root -g)" CLAIR_GUI=navigateur CLAIR_GUI_FRAMES=4 CLAIR_GUI_EVENTS="$gui_evenements" \
+        CLAIR_GUI_OPEN='node ../../tests/gui_navigateur.js "$1"' timeout 180 ../test_gui_module > chrome.out 2> chrome.err) || gui_echec gui_module.cl "Chrome : $(grep -v agent-proxy build/gui_test/chrome.err | tail -n 2)"
+    cmp -s build/gui_test/chrome.out tests/gui_module.expected || { diff tests/gui_module.expected build/gui_test/chrome.out | head -n 6 >&2; gui_echec gui_module.cl "Chrome : sortie"; }
+    printf '%s\n' 'gui_module.cl : OK -> dans Chrome, les memes pixels, clics, touches, copies et images qu avec SDL3'
 fi
 if printf '#include <SDL3/SDL.h>\n' | clang -E -x c - > /dev/null 2>&1; then
     clang -std=c11 -Wall -Wextra -Wno-unused-function tests/gui_abi.c -o build/gui_abi -ldl -lm 2> build/gui_abi.err || gui_echec tests/gui_abi.c "$(grep -m 2 error build/gui_abi.err)"
     ./build/gui_abi > /dev/null || gui_echec tests/gui_abi.c "execution"
     printf '%s\n' 'gui_abi.c : OK -> les declarations de SDL3 du module gui sont celles des en-tetes de SDL3'
+fi
+
+# V0.83 : la console (clair tout seul) et clair -c ; les lignes viennent d'un fichier (pas de terminal)
+rm -rf build/console_test && mkdir -p build/console_test
+(cd build/console_test && ../clair < ../../tests/console.in > sortie.txt 2>&1) || { printf '%s\n' 'console : ECHEC (code de sortie)' >&2; exit 1; }
+if ! cmp -s tests/console.expected build/console_test/sortie.txt; then
+    printf '%s\n' 'console : ECHEC' >&2
+    diff tests/console.expected build/console_test/sortie.txt | head -n 10 >&2
+    exit 1
+fi
+(cd build/console_test && ../clair console_test.cl -o enregistre > /dev/null 2>&1 && printf 'Guillaume\n41\n' | ./enregistre > enregistre.txt) &&
+    [ "$(tr '\n' '|' < build/console_test/enregistre.txt)" = "grand|Nom ? encore là|" ] ||
+    { printf '%s\n' 'console : ECHEC (:sauver)' >&2; exit 1; }
+[ "$(./build/clair -c 'print(6 * 7)')" = 42 ] || { printf '%s\n' 'clair -c : ECHEC' >&2; exit 1; }
+[ "$(./build/clair -c "$(printf 'def f(n: int) -> int {\n    return n + 1\n}\nprint(f(41))')")" = 42 ] || { printf '%s\n' 'clair -c (def) : ECHEC' >&2; exit 1; }
+if ./build/clair -c 'print(nope)' > /dev/null 2>&1; then printf '%s\n' 'clair -c (erreur) : ECHEC' >&2; exit 1; fi
+[ -z "$(ls build/console_test | grep -v -e '^sortie.txt$' -e '^console_test.cl$' -e '^enregistre')" ] || { printf '%s\n' 'console : fichiers laisses' >&2; exit 1; }
+printf '%s\n' 'console : OK -> let, expression affichee comme Python (repr), let qui remplace, def et Class (un def du meme nom remplace l ancien), blocs sur plusieurs lignes, input() et input_int() rejoues, random() rejoue pareil, erreurs avec la ligne tapee, :annuler, :sauver ; clair -c'
+
+# V0.84 : xs.pop(i), xs.insert(i, v), xs.clear(), del xs[i], d.pop(k), del d[k], d.clear() ; str() des dict[int, ...]
+# et des tuples dans une liste, comme Python
+rm -rf build/v084_test && mkdir -p build/v084_test
+./build/clair tests/listes_v084.cl -o build/v084_test/listes > build/v084_test/compil.txt 2>&1 ||
+    { printf '%s\n' 'listes_v084 : ECHEC (compilation)' >&2; cat build/v084_test/compil.txt >&2; exit 1; }
+build/v084_test/listes > build/v084_test/sortie.txt 2>&1
+if ! cmp -s tests/listes_v084.expected build/v084_test/sortie.txt; then
+    printf '%s\n' 'listes_v084 : ECHEC' >&2
+    diff tests/listes_v084.expected build/v084_test/sortie.txt | head -n 10 >&2
+    exit 1
+fi
+printf '%s\n' 'listes_v084.cl : OK -> pop(), pop(i), insert(i, v), clear(), del xs[i], d.pop(k), d.pop(k, defaut), del d[k], d.clear(), IndexError et KeyError comme Python, str() de {3: t} et [(1, a)]'
+
+# V0.84 : py2clair, Python traduit en Clair : la meme sortie que python3 (quand python3 est la)
+if command -v python3 > /dev/null 2>&1; then
+    rm -rf build/py2clair_test && mkdir -p build/py2clair_test
+    nb=0
+    for f in tests/py2clair/*.py; do
+        nom=$(basename "$f" .py)
+        cp "$f" build/py2clair_test/
+        entree=/dev/null
+        [ -f "tests/py2clair/$nom.in" ] && entree="$PWD/tests/py2clair/$nom.in"
+        (cd build/py2clair_test && python3 "$nom.py" < "$entree" > "$nom.python.txt" 2>&1) || true
+        if ! ./build/clair "build/py2clair_test/$nom.py" -o "build/py2clair_test/$nom" > "build/py2clair_test/$nom.compil.txt" 2>&1; then
+            printf '%s\n' "py2clair $nom.py : ECHEC (traduction ou compilation)" >&2
+            head -n 5 "build/py2clair_test/$nom.compil.txt" >&2
+            exit 1
+        fi
+        (cd build/py2clair_test && "./$nom" < "$entree" > "$nom.clair.txt" 2>&1) || true
+        if ! cmp -s "build/py2clair_test/$nom.python.txt" "build/py2clair_test/$nom.clair.txt"; then
+            printf '%s\n' "py2clair $nom.py : ECHEC (pas la meme sortie que python3)" >&2
+            diff "build/py2clair_test/$nom.python.txt" "build/py2clair_test/$nom.clair.txt" | head -n 10 >&2
+            exit 1
+        fi
+        nb=$((nb + 1))
+    done
+    for f in tests/py2clair/erreurs/*.py; do
+        nom=$(basename "$f" .py)
+        if python3 tools/py2clair/py2clair.py "$f" -o build/py2clair_test/erreur.cl > build/py2clair_test/erreur.txt 2>&1; then
+            printf '%s\n' "py2clair erreurs/$nom.py : ECHEC (traduit, au lieu de dire ce qui ne va pas)" >&2
+            exit 1
+        fi
+        if ! grep -qF "$(cat "tests/py2clair/erreurs/$nom.attendu")" build/py2clair_test/erreur.txt; then
+            printf '%s\n' "py2clair erreurs/$nom.py : ECHEC (pas le bon message)" >&2
+            cat build/py2clair_test/erreur.txt >&2
+            exit 1
+        fi
+    done
+    [ "$(cd build/py2clair_test && ../clair bases.py | head -n 1)" = "somme 88" ] ||
+        { printf '%s\n' 'py2clair : ECHEC (clair bases.py ne le lance pas)' >&2; exit 1; }
+    printf '%s\n' "py2clair : OK -> $nb programmes Python traduits, compiles et lances : la meme sortie que python3 (classes, dataclass, __add__ et __lt__, listes, dictionnaires, ensembles, tuples, defaultdict, Counter, deque, heapq, math, random, input, fichiers, global, f-strings, % et format, // et % de Python, une variable qui change de type) ; ce qui n est pas traduit est dit avec sa ligne ; clair jeu.py le lance"
+else
+    printf '%s\n' 'py2clair : pas teste (python3 absent)'
 fi
 
 # V0.58 : Clair Studio, l'IDE ecrit en Clair (tools/studio)

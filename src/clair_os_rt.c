@@ -68,6 +68,28 @@ static double clair_os_time(int64_t kind) {
     return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
 }
 
+/* V0.79: os.strftime(format, t): the local time t (seconds since 1970; now when t < 0), like time.strftime of Python */
+static const char *clair_os_strftime(const char *format, double t) {
+    if (!(t == t) || t > 253402300799.0 || t < -62135596800.0) clair_os_fail("os.strftime: the time is out of range (years 1 to 9999)", NULL);
+    time_t when = t < 0 ? time(NULL) : (time_t)t;
+    struct tm tm;
+    tzset();                                               /* TZ may have changed (os.set_env) */
+    if (!localtime_r(&when, &tm)) clair_os_fail("os.strftime: the time is out of range", NULL);
+    if (format[0] == '\0') return "";
+    for (size_t cap = 256; cap <= ((size_t)1 << 20); cap *= 4) {
+        char *buf = malloc(cap);
+        if (!buf) clair_os_fail("out of memory", NULL);
+        size_t n = strftime(buf, cap, format, &tm);
+        if (n > 0) {
+            const char *r = clair_os_text(buf, n);
+            free(buf);
+            return r;
+        }
+        free(buf);
+    }
+    return "";                                             /* %p in a language without AM and PM, for example */
+}
+
 static int64_t clair_os_sleep(double seconds) {
     if (!(seconds > 0)) return 0;
     struct timespec t;

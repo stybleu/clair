@@ -1,3 +1,4 @@
+#include "console.h"
 #include "parser.h"
 #include "codegen_c.h"
 #include "semantic.h"
@@ -43,6 +44,8 @@ static char *read_file(const char *path) {
  * machines.  --fma allows that fusion (a little faster on ARM).
  */
 static int allow_fma = 0;
+/* V0.83: --console (the console compiles each entry): clang -O0, a lot quicker to compile */
+static int console_build = 0;
 
 static int run_clang(const char *cpath, const char *output) {
     pid_t pid = fork();
@@ -55,7 +58,7 @@ static int run_clang(const char *cpath, const char *output) {
         char *const args[] = {
             "clang",
             "-std=c11",
-            "-O2",
+            console_build ? "-O0" : "-O2",
             "-fwrapv",
             "-Wall",
             "-Wextra",
@@ -468,8 +471,12 @@ int main(int argc, char **argv) {
     int diag_enabled = 0;
     int test_mode = 0;
     int check_only = 0;
+    /* V0.83: clair alone: the console; clair -c "print(6 * 7)": these lines */
+    if (argc == 1) return clair_console(argv[0]);
+    if (argc == 3 && strcmp(argv[1], "-c") == 0) return clair_executer_code(argv[0], argv[2]);
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) output = argv[++i];
+        else if (strcmp(argv[i], "--console") == 0) console_build = 1;   /* V0.83 */
         else if (strcmp(argv[i], "--sans-verif") == 0 || strcmp(argv[i], "--unchecked") == 0) unchecked = 1;
         else if (strcmp(argv[i], "--ad") == 0) ad_enabled = 1;
         else if (strcmp(argv[i], "--diagnostics") == 0) diag_enabled = 1;
@@ -480,9 +487,19 @@ int main(int argc, char **argv) {
         else if (!input && argv[i][0] != '-') input = argv[i];
         else { input = NULL; break; }
     }
+    /* V0.84: clair jeu.py [-o jeu]: translated into Clair (jeu.cl), then compiled, or run */
+    for (int i = 1; i < argc; i++) {
+        size_t n = strlen(argv[i]);
+        if (argv[i][0] != '-' && n > 3 && strcmp(argv[i] + n - 3, ".py") == 0 && (i == 1 || strcmp(argv[i - 1], "-o") != 0))
+            return clair_depuis_python(argv[0], argc, argv, i, output != NULL || check_only);
+    }
     if (!input || (!output && !check_only)) {
         fprintf(stderr, "usage: %s input.cl -o output [--sans-verif] [--fma] [--dce] [--ad] [--diagnostics] [--test]\n"
-                        "       %s input.cl --check     (finds the errors without compiling)\n", argv[0], argv[0]);
+                        "       %s input.cl --check     (finds the errors without compiling)\n"
+                        "       %s                      (the console: >>> let a = 6)\n"
+                        "       %s -c \"print(6 * 7)\"    (runs these lines)\n"
+                        "       %s jeu.py [-o jeu]       (a Python program, translated into Clair: jeu.cl)\n",
+                argv[0], argv[0], argv[0], argv[0], argv[0]);
         return 2;
     }
     codegen_set_unchecked(unchecked);
@@ -575,6 +592,20 @@ int main(int argc, char **argv) {
         ast_free(program);
         free(source);
         return 1;
+    }
+
+    /*
+     * V0.83: in the console, the program writes to a pipe: what it prints goes out line by line (as on a
+     * terminal), so that it comes before an error, and before input() waits.
+     */
+    if (console_build) {
+        FILE *g = fopen(cpath, "a");
+        if (g) {
+            fputs("\n__attribute__((constructor)) static void clair_console_lines(void) {\n"
+                  "    setvbuf(stdout, NULL, _IOLBF, 0);\n"
+                  "}\n", g);
+            fclose(g);
+        }
     }
 
     int rc = run_clang(cpath, output);

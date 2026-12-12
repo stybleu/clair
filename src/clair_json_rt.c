@@ -27,11 +27,13 @@ struct ClairJsonObj {
     size_t len, cap;
     int32_t *index;                  /* a dict of 8 keys or more: where each key is (by hash, -1: free) */
     size_t index_size;
+    unsigned char intkeys;           /* V0.84: made from a dict[int, ...]: str() writes its keys as numbers, {3: 't'} */
+    unsigned char istuple;           /* V0.84: made from a tuple: str() writes (1, 'a'), json.dumps [1, "a"] */
 };
 
-static struct ClairJsonObj clair_js_null_obj = { CLAIR_JS_NULL, 0, false, 0, 0.0, NULL, 0, NULL, NULL, 0, 0, NULL, 0 };
-static struct ClairJsonObj clair_js_true_obj = { CLAIR_JS_BOOL, 0, true, 1, 0.0, NULL, 0, NULL, NULL, 0, 0, NULL, 0 };
-static struct ClairJsonObj clair_js_false_obj = { CLAIR_JS_BOOL, 0, false, 0, 0.0, NULL, 0, NULL, NULL, 0, 0, NULL, 0 };
+static struct ClairJsonObj clair_js_null_obj = { CLAIR_JS_NULL, 0, false, 0, 0.0, NULL, 0, NULL, NULL, 0, 0, NULL, 0, 0, 0 };
+static struct ClairJsonObj clair_js_true_obj = { CLAIR_JS_BOOL, 0, true, 1, 0.0, NULL, 0, NULL, NULL, 0, 0, NULL, 0, 0, 0 };
+static struct ClairJsonObj clair_js_false_obj = { CLAIR_JS_BOOL, 0, false, 0, 0.0, NULL, 0, NULL, NULL, 0, 0, NULL, 0, 0, 0 };
 
 static __attribute__((noreturn, format(printf, 2, 3))) void clair_js_fail(int64_t line, const char *fmt, ...) {
     fflush(stdout);
@@ -66,6 +68,8 @@ static ClairJson clair_js_node(int kind) {
 }
 
 static ClairJson clair_js_null(void) { return &clair_js_null_obj; }
+/* V0.80: v is None */
+static bool clair_js_isnull(ClairJson v) { return !v || v->kind == CLAIR_JS_NULL; }
 static ClairJson clair_js_of_bool(bool b) { return b ? &clair_js_true_obj : &clair_js_false_obj; }
 
 static ClairJson clair_js_of_int(int64_t i) {
@@ -241,7 +245,9 @@ static void clair_js_float_text(double x, char out[48], int json) {
     if (isnan(x)) { strcpy(out, json ? "NaN" : "nan"); return; }
     if (isinf(x)) { strcpy(out, x > 0 ? (json ? "Infinity" : "inf") : (json ? "-Infinity" : "-inf")); return; }
     char buf[48];
-    for (int p = 1; p <= 17; p++) {          /* the shortest that reads back the same, as Python */
+    /* the shortest that reads back the same, as Python: when 15 digits do, it is them without their last */
+    /* zeros (not for the tiny numbers below 2.2e-308, which have fewer bits) */
+    for (int p = x != 0 && x > -2.2250738585072014e-308 && x < 2.2250738585072014e-308 ? 1 : 15; p <= 17; p++) {
         snprintf(buf, sizeof(buf), "%.*e", p - 1, x);
         if (strtod(buf, NULL) == x) break;
     }
@@ -310,18 +316,20 @@ static void clair_js_repr_to(ClairJsBuf *b, ClairJson v, int depth) {
         case CLAIR_JS_FLOAT: clair_js_float_text(v->f, tmp, 0); clair_js_adds(b, tmp); break;
         case CLAIR_JS_STR: clair_js_repr_text(b, v->s, v->slen); break;
         case CLAIR_JS_LIST:
-            clair_js_addc(b, '[');
+            clair_js_addc(b, v->istuple ? '(' : '[');
             for (size_t k = 0; k < v->len; k++) {
                 if (k) clair_js_adds(b, ", ");
                 clair_js_repr_to(b, v->items[k], depth + 1);
             }
-            clair_js_addc(b, ']');
+            if (v->istuple && v->len == 1) clair_js_addc(b, ',');
+            clair_js_addc(b, v->istuple ? ')' : ']');
             break;
         default:
             clair_js_addc(b, '{');
             for (size_t k = 0; k < v->len; k++) {
                 if (k) clair_js_adds(b, ", ");
-                clair_js_repr_text(b, v->keys[k], strlen(v->keys[k]));
+                if (v->intkeys) clair_js_adds(b, v->keys[k]);
+                else clair_js_repr_text(b, v->keys[k], strlen(v->keys[k]));
                 clair_js_adds(b, ": ");
                 clair_js_repr_to(b, v->items[k], depth + 1);
             }
@@ -1126,6 +1134,13 @@ static ClairJson clair_js_list_of(size_t n, const ClairJson *items) {
     ClairJson v = clair_js_new_list(n);
     for (size_t k = 0; k < n; k++) v->items[k] = items[k];
     v->len = n;
+    return v;
+}
+
+/* V0.84: a tuple of Clair, inside a list or a dictionary: str() writes it (1, 'a') as Python */
+static ClairJson clair_js_tuple_of(size_t n, const ClairJson *items) {
+    ClairJson v = clair_js_list_of(n, items);
+    v->istuple = 1;
     return v;
 }
 

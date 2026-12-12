@@ -1165,6 +1165,11 @@ typedef struct ClairTplNode {
     const char *s2;                    /* for: the name of the list; include, extends: the file */
     size_t n2;
     int flag;                          /* var: |safe; if: not */
+    int nvars;                         /* V0.79: for a, b, c in name: 3 (each line cut at its tabs) */
+    const char **vars;
+    size_t *vars_n;
+    const char *file;                  /* for: its template and its line, for the messages */
+    size_t line;
     struct ClairTplNode *kids, *alt, *next;
 } ClairTplNode;
 
@@ -1334,13 +1339,44 @@ static ClairTplNode *clair_tpl_parse(ClairTpl *t, const char *const *ends, int *
         if (tl == 2 && memcmp(tag, "if", 2) == 0) {
             n = clair_tpl_parse_if(t, in + i, in_n - i, tag_line);
         } else if (tl == 3 && memcmp(tag, "for", 3) == 0) {
-            const char *v, *kw, *list, *extra;
-            size_t vl = clair_tpl_word(in, in_n, &i, &v), kl = clair_tpl_word(in, in_n, &i, &kw);
-            size_t ll = clair_tpl_word(in, in_n, &i, &list), el = clair_tpl_word(in, in_n, &i, &extra);
-            if (!clair_tpl_is_name(v, vl) || kl != 2 || memcmp(kw, "in", 2) != 0 || !clair_tpl_is_name(list, ll) || el)
-                clair_tpl_error(t, tag_line, "write {% for x in name %}");
+            /* {% for x in name %}: one line, one turn; V0.79: {% for a, b, c in name %}: the line cut at its tabs */
+            const char *vars[16], *kw = "", *list = "", *extra;
+            size_t vars_n[16], kl = 0, ll = 0, el = 0;
+            int nv = 0, ok = 1;
+            for (;;) {
+                while (i < in_n && isspace((unsigned char)in[i])) i++;
+                size_t start = i;
+                while (i < in_n && (isalnum((unsigned char)in[i]) || in[i] == '_')) i++;
+                if (nv == 16 || !clair_tpl_is_name(in + start, i - start)) { ok = 0; break; }
+                for (int k = 0; k < nv; k++) {
+                    if (vars_n[k] == i - start && memcmp(vars[k], in + start, i - start) == 0) {
+                        char msg[96];
+                        snprintf(msg, sizeof(msg), "%.*s is twice in this {%% for %%}", (int)(i - start > 40 ? 40 : i - start), in + start);
+                        clair_tpl_error(t, tag_line, msg);
+                    }
+                }
+                vars[nv] = in + start;
+                vars_n[nv++] = i - start;
+                while (i < in_n && isspace((unsigned char)in[i])) i++;
+                if (i < in_n && in[i] == ',') { i++; continue; }
+                break;
+            }
+            if (ok) {
+                kl = clair_tpl_word(in, in_n, &i, &kw);
+                ll = clair_tpl_word(in, in_n, &i, &list);
+                el = clair_tpl_word(in, in_n, &i, &extra);
+            }
+            if (!ok || kl != 2 || memcmp(kw, "in", 2) != 0 || !clair_tpl_is_name(list, ll) || el)
+                clair_tpl_error(t, tag_line, "write {% for x in name %}, or {% for a, b in name %} for lines cut at their tabs");
             n = clair_tpl_node(CLAIR_TPL_FOR);
-            n->s = v; n->n = vl; n->s2 = list; n->n2 = ll;
+            n->s = vars[0]; n->n = vars_n[0]; n->s2 = list; n->n2 = ll;
+            n->nvars = nv;
+            n->vars = clair_rt_arena_alloc(sizeof(const char *) * (size_t)nv);
+            n->vars_n = clair_rt_arena_alloc(sizeof(size_t) * (size_t)nv);
+            memcpy(n->vars, vars, sizeof(const char *) * (size_t)nv);
+            memcpy(n->vars_n, vars_n, sizeof(size_t) * (size_t)nv);
+            n->file = t->file;
+            n->line = tag_line;
             static const char *const end_for[] = { "endfor", NULL };
             int w = -1;
             n->kids = clair_tpl_parse(t, end_for, &w, tag_line);
@@ -1418,25 +1454,51 @@ static void clair_tpl_render(ClairTplNode *n, ClairTplEnv *e) {
             }
             case CLAIR_TPL_FOR: {
                 if (!clair_tpl_lookup(e, n->s2, n->n2, &v, &vn) || vn == 0) break;
-                if (e->nb >= 32) {
-                    fprintf(stderr, "Clair runtime error: templates: more than 32 {%% for %%} inside each other\n");
+                int nv = n->nvars;
+                if (e->nb + nv > 32) {
+                    fprintf(stderr, "Clair runtime error: templates: more than 32 names of {%% for %%} inside each other\n");
                     exit(EXIT_FAILURE);
                 }
-                int slot = e->nb++;
-                e->bname[slot] = n->s;
-                e->bname_n[slot] = n->n;
-                size_t i = 0;
+                int slot = e->nb;
+                e->nb += nv;
+                for (int f = 0; f < nv; f++) {
+                    e->bname[slot + f] = n->vars[f];
+                    e->bname_n[slot + f] = n->vars_n[f];
+                }
+                size_t i = 0, row = 0;
                 while (i < vn) {                       /* one line, one turn ("a\nb\n": a, then b) */
                     size_t j = i;
                     while (j < vn && v[j] != '\n') j++;
                     size_t k = j;
                     if (k > i && v[k - 1] == '\r') k--;
-                    e->bval[slot] = v + i;
-                    e->bval_n[slot] = k - i;
+                    row++;
+                    if (nv == 1) {
+                        e->bval[slot] = v + i;
+                        e->bval_n[slot] = k - i;
+                    } else {                           /* V0.79: "Ada\t36": a is Ada, b is 36 */
+                        int got = 0;
+                        for (size_t p = i;;) {
+                            size_t q = p;
+                            while (q < k && v[q] != '\t') q++;
+                            if (got < nv) {
+                                e->bval[slot + got] = v + p;
+                                e->bval_n[slot + got] = q - p;
+                            }
+                            got++;
+                            if (q >= k) break;
+                            p = q + 1;
+                        }
+                        if (got != nv) {
+                            fprintf(stderr, "Clair runtime error: template %s, line %zu: the line %zu of %.*s has %d value%s "
+                                    "(cut at its tabs), the {%% for %%} takes %d: web.row() and web.table() write such lines\n",
+                                    n->file, n->line, row, (int)n->n2, n->s2, got, got > 1 ? "s" : "", nv);
+                            exit(EXIT_FAILURE);
+                        }
+                    }
                     clair_tpl_render(n->kids, e);
                     i = j + 1;
                 }
-                e->nb--;
+                e->nb -= nv;
                 break;
             }
             case CLAIR_TPL_INCLUDE: clair_tpl_file(n->s2, n->n2, e); break;

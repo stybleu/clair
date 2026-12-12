@@ -48,6 +48,232 @@ static AstNode *parse_block(Parser *p);
 static AstNode *parse_function_impl(Parser *p, const char *owner, size_t owner_len);
 static int parse_unit(Parser *p, AstNode *node);
 
+/* a text written in the program: \n \t \r \\ \" \' and \xHH, like Python; another \ stays as it is */
+static AstNode *string_node(const char *s, size_t length) {
+    char *text = malloc(length + 1);
+    if (!text) return NULL;
+    size_t n = 0;
+    for (size_t i = 0; i < length; i++) {
+        char c = s[i], e = i + 1 < length ? s[i + 1] : '\0';
+        int hex = e == 'x' && i + 3 < length && isxdigit((unsigned char)s[i + 2]) && isxdigit((unsigned char)s[i + 3]);
+        if (c != '\\') text[n++] = c;
+        else if (e == 'n') { text[n++] = '\n'; i++; }
+        else if (e == 't') { text[n++] = '\t'; i++; }
+        else if (e == 'r') { text[n++] = '\r'; i++; }
+        else if (e == '\\' || e == '"' || e == '\'') { text[n++] = e; i++; }
+        else if (hex && !(s[i + 2] == '0' && s[i + 3] == '0')) {
+            char digits[3] = { s[i + 2], s[i + 3], '\0' };
+            text[n++] = (char)strtol(digits, NULL, 16);
+            i += 3;
+        } else {
+            text[n++] = c;
+        }
+    }
+    AstNode *node = ast_new(AST_STRING, text, n);
+    free(text);
+    return node;
+}
+
+/*
+ * V0.81: f-strings, as Python.  f"{nom} a {age} ans", f"{x:.2f}", f"{n:>8,}", f"{x=}", f"{s!r}",
+ * f"{x:{largeur}.2f}", {{ and }} for the braces themselves.  They become
+ *     @fstring(pieces): the texts (AST_STRING) and the values: @fval(x) or @fval(x, format),
+ *     @fstr(x...) for !s, @frepr(x...) for !r (the format is then the format of the text)
+ * checked by the semantic pass, and written in C in one go (no text made for each piece).
+ */
+typedef struct { const char *s; size_t line, column; } FsPlace;
+
+static void fstring_where(const Token *t, const char *at, size_t *line, size_t *column) {
+    *line = t->line;
+    *column = t->column + 2;                       /* after f" */
+    for (const char *q = t->start; q < at; q++) {
+        if (*q == '\n') { (*line)++; *column = 1; }
+        else (*column)++;
+    }
+}
+
+static AstNode *fstring_fail(Parser *p, const Token *t, const char *at, const char *message) {
+    size_t line, column;
+    fstring_where(t, at, &line, &column);
+    fprintf(stderr, "parse error at %zu:%zu: f-string: %s\n", line, column, message);
+    clair_diag_show(80, ast_current_file, line, column, "f-string");
+    p->had_error = 1;
+    return NULL;
+}
+
+/* the end of a text in braces (its other quote), or NULL */
+static const char *fstring_skip_text(const char *q, const char *end) {
+    char quote = *q++;
+    while (q < end && *q != quote) {
+        if (*q == '\\' && q + 1 < end) q++;
+        q++;
+    }
+    return q < end ? q + 1 : NULL;
+}
+
+static AstNode *fstring_parts(Parser *p, const Token *t, const char *s, const char *end, int in_format);
+
+/* an expression written in braces, read by a parser of its own on its place in the file */
+static AstNode *fstring_expression(Parser *p, const Token *t, const char *from, const char *to) {
+    const char *a = from, *b = to;
+    while (a < b && (*a == ' ' || *a == '\t')) a++;
+    if (a == b) return fstring_fail(p, t, from, "valid expression required before '}'");
+    size_t n = (size_t)(b - from);
+    char *text = malloc(n + 1);
+    if (!text) return NULL;
+    memcpy(text, from, n);
+    text[n] = '\0';
+    size_t line, column;
+    fstring_where(t, from, &line, &column);
+    Parser sub;
+    lexer_init(&sub.lexer, text);
+    sub.lexer.line = line;
+    sub.lexer.column = column;
+    sub.had_error = 0;
+    sub.loop_depth = 0;
+    sub.hidden_count = p->hidden_count;
+    sub.current.kind = TOKEN_EOF;
+    next(&sub);
+    AstNode *e = NULL;
+    if (sub.current.kind == TOKEN_ERROR) fstring_fail(p, t, from, "a text in braces is not closed");
+    else e = parse_expression(&sub);
+    if (e && sub.current.kind != TOKEN_EOF) {
+        fprintf(stderr, "parse error at %zu:%zu: f-string: expected '}' after the expression, got %s\n",
+                sub.current.line, sub.current.column, token_kind_name(sub.current.kind));
+        clair_diag_show(80, ast_current_file, sub.current.line, sub.current.column, "f-string");
+        ast_free(e);
+        e = NULL;
+    }
+    p->hidden_count = sub.hidden_count;
+    if (!e || sub.had_error) { p->had_error = 1; ast_free(e); e = NULL; }
+    free(text);
+    ast_current_line = t->line;
+    return e;
+}
+
+static int fstring_add(AstNode *call, AstNode *piece) {
+    if (!piece) return 0;
+    if (!ast_add_child(call, piece)) { ast_free(piece); return 0; }
+    return 1;
+}
+
+/* the text from lit to at: an AST_STRING piece, {{ and }} once */
+static int fstring_text(AstNode *call, const char *lit, const char *at) {
+    if (lit == at) return 1;
+    char *raw = malloc((size_t)(at - lit) + 1);
+    if (!raw) return 0;
+    size_t n = 0;
+    for (const char *q = lit; q < at; q++) {
+        raw[n++] = *q;
+        if ((*q == '{' || *q == '}') && q + 1 < at && q[1] == *q) q++;
+    }
+    AstNode *piece = string_node(raw, n);
+    free(raw);
+    return fstring_add(call, piece);
+}
+
+static AstNode *fstring_parts(Parser *p, const Token *t, const char *s, const char *end, int in_format) {
+    AstNode *call = ast_new(AST_CALL, "@fstring", 8);
+    if (!call) return NULL;
+    const char *lit = s, *q = s;
+    while (q < end) {
+        if (*q == '\\' && q + 1 < end) { q += 2; continue; }
+        if (*q == '}') {
+            if (q + 1 < end && q[1] == '}' && !in_format) { q += 2; continue; }
+            ast_free(call);
+            return fstring_fail(p, t, q, "single '}' is not allowed (write }} for a brace)");
+        }
+        if (*q != '{') { q++; continue; }
+        if (q + 1 < end && q[1] == '{' && !in_format) { q += 2; continue; }
+        if (!fstring_text(call, lit, q)) { ast_free(call); return NULL; }
+        /* the expression: up to ! : = or } outside brackets and texts */
+        const char *e = q + 1, *debug_end = NULL;
+        int depth = 0;
+        while (e < end) {
+            char c = *e;
+            if (c == '"' || c == '\'') {
+                const char *after = fstring_skip_text(e, end);
+                if (!after) { ast_free(call); return fstring_fail(p, t, e, "a text in braces is not closed"); }
+                e = after;
+                continue;
+            }
+            if (c == '(' || c == '[' || c == '{') depth++;
+            else if (c == ')' || c == ']' || (c == '}' && depth > 0)) depth--;
+            else if (depth == 0 && (c == '}' || c == ':' || (c == '!' && (e + 1 >= end || e[1] != '=')))) break;
+            else if (depth == 0 && c == '=' && (e + 1 >= end || e[1] != '=') &&
+                     !(e > q + 1 && strchr("=!<>", e[-1]))) {
+                const char *w = e + 1;
+                while (w < end && (*w == ' ' || *w == '\t')) w++;
+                if (w < end && (*w == '}' || *w == '!' || *w == ':')) { debug_end = w; break; }
+            }
+            e++;
+        }
+        if (e >= end) { ast_free(call); return fstring_fail(p, t, q, "expecting '}'"); }
+        AstNode *value = fstring_expression(p, t, q + 1, debug_end ? e : e);
+        if (!value) { ast_free(call); return NULL; }
+        if (debug_end) {                                   /* f"{x=}": x= then repr(x) */
+            AstNode *text = ast_new(AST_STRING, q + 1, (size_t)(debug_end - (q + 1)));
+            if (!fstring_add(call, text)) { ast_free(value); ast_free(call); return NULL; }
+            e = debug_end;
+        }
+        char conversion = 0;
+        if (*e == '!') {
+            conversion = e + 1 < end ? e[1] : 0;
+            if (conversion == 'a') {
+                ast_free(value); ast_free(call);
+                return fstring_fail(p, t, e, "!a is not in Clair: !r gives the repr (with its quotes)");
+            }
+            if ((conversion != 'r' && conversion != 's') || e + 2 >= end || (e[2] != '}' && e[2] != ':')) {
+                ast_free(value); ast_free(call);
+                return fstring_fail(p, t, e, "invalid conversion character: expected 's' or 'r'");
+            }
+            e += 2;
+        }
+        AstNode *format = NULL;
+        if (*e == ':') {
+            const char *f = e + 1;
+            int level = 0;
+            while (f < end) {
+                if (*f == '{') level++;
+                else if (*f == '}') { if (level == 0) break; level--; }
+                f++;
+            }
+            if (f >= end) { ast_free(value); ast_free(call); return fstring_fail(p, t, e, "expecting '}'"); }
+            format = fstring_parts(p, t, e + 1, f, 1);
+            if (!format) { ast_free(value); ast_free(call); return NULL; }
+            e = f;
+        }
+        if (debug_end && !conversion && !format) conversion = 'r';
+        const char *name = conversion == 'r' ? "@frepr" : conversion == 's' ? "@fstr" : "@fval";
+        AstNode *piece = ast_new(AST_CALL, name, strlen(name));
+        if (!piece || !ast_add_child(piece, value)) { ast_free(piece); ast_free(value); ast_free(format); ast_free(call); return NULL; }
+        if (format && !ast_add_child(piece, format)) { ast_free(format); ast_free(piece); ast_free(call); return NULL; }
+        if (!fstring_add(call, piece)) { ast_free(call); return NULL; }
+        q = e + 1;
+        lit = q;
+    }
+    if (!fstring_text(call, lit, end)) { ast_free(call); return NULL; }
+    if (call->child_count == 0) {                          /* f"" */
+        ast_free(call);
+        return ast_new(AST_STRING, "", 0);
+    }
+    if (call->child_count == 1 && call->children[0]->kind == AST_STRING) {   /* f"no braces" */
+        AstNode *only = call->children[0];
+        call->child_count = 0;
+        ast_free(call);
+        return only;
+    }
+    return call;
+}
+
+static AstNode *parse_fstring(Parser *p, Token t) {
+    size_t saved = ast_current_line;
+    ast_current_line = t.line;
+    AstNode *n = fstring_parts(p, &t, t.start, t.start + t.length, 0);
+    ast_current_line = saved;
+    return n;
+}
+
 static AstNode *make_binary(Token op, AstNode *left, AstNode *right) {
     AstNode *bin = ast_new(AST_BINARY, op.start, op.length);
     if (!bin) {
@@ -172,31 +398,13 @@ static AstNode *parse_atom(Parser *p) {
     }
 
     if (t.kind == TOKEN_STRING) {
-        /* \n \t \r \\ \" \' and \xHH, like Python; another \ stays as it is */
-        char *text = malloc(t.length + 1);
-        if (!text) return NULL;
-        size_t n = 0;
-        for (size_t i = 0; i < t.length; i++) {
-            char c = t.start[i], e = i + 1 < t.length ? t.start[i + 1] : '\0';
-            int hex = e == 'x' && i + 3 < t.length && isxdigit((unsigned char)t.start[i + 2]) &&
-                      isxdigit((unsigned char)t.start[i + 3]);
-            if (c != '\\') text[n++] = c;
-            else if (e == 'n') { text[n++] = '\n'; i++; }
-            else if (e == 't') { text[n++] = '\t'; i++; }
-            else if (e == 'r') { text[n++] = '\r'; i++; }
-            else if (e == '\\' || e == '"' || e == '\'') { text[n++] = e; i++; }
-            else if (hex && !(t.start[i + 2] == '0' && t.start[i + 3] == '0')) {
-                char digits[3] = { t.start[i + 2], t.start[i + 3], '\0' };
-                text[n++] = (char)strtol(digits, NULL, 16);
-                i += 3;
-            } else {
-                text[n++] = c;
-            }
-        }
         next(p);
-        AstNode *node = ast_new(AST_STRING, text, n);
-        free(text);
-        return node;
+        return string_node(t.start, t.length);
+    }
+
+    if (t.kind == TOKEN_FSTRING) {                          /* V0.81 */
+        next(p);
+        return parse_fstring(p, t);
     }
 
     if (t.kind == TOKEN_LBRACKET) {
@@ -348,6 +556,16 @@ static AstNode *parse_atom(Parser *p) {
         return e;
     }
 
+    /* V0.81: "abc or f"{x without its end */
+    if (t.kind == TOKEN_ERROR && t.start > p->lexer.source && (t.start[-1] == '"' || t.start[-1] == '\'')) {
+        int fs = t.start - 1 > p->lexer.source && (t.start[-2] == 'f' || t.start[-2] == 'F');
+        fprintf(stderr, "parse error at %zu:%zu: %s\n", t.line, t.column,
+                fs ? "f-string: a { has no } before the end of the line, or the text has no closing quote"
+                   : "a text has no closing quote");
+        clair_diag_show(80, ast_current_file, t.line, t.column, fs ? "f-string" : "text");
+        p->had_error = 1;
+        return NULL;
+    }
     Token location = t;
     if (t.line > p->previous.line && (p->previous.kind == TOKEN_STAR || p->previous.kind == TOKEN_PLUS || p->previous.kind == TOKEN_MINUS || p->previous.kind == TOKEN_SLASH)) location = p->previous;
     clair_diag_show(80, ast_current_file, location.line, location.column, "expected expression");
@@ -640,6 +858,19 @@ static AstNode *parse_comparison(Parser *p) {
         if (!right) { ast_free(left); return NULL; }
         left = make_binary(op, left, right);
         if (!left) return NULL;
+    } else if (p->current.kind == TOKEN_IDENTIFIER && p->current.length == 2 && strncmp(p->current.start, "is", 2) == 0) {
+        /* V0.80: x is None, x is not None */
+        Token op = p->current;
+        next(p);
+        int negated = p->current.kind == TOKEN_NOT;
+        if (negated) next(p);
+        AstNode *right = parse_bitor(p);
+        if (!right) { ast_free(left); return NULL; }
+        Token text = op;
+        text.start = negated ? "is not" : "is";
+        text.length = negated ? 6 : 2;
+        left = make_binary(text, left, right);
+        if (!left) return NULL;
     } else if (p->current.kind == TOKEN_IN || p->current.kind == TOKEN_NOT) {
         /* x in xs, x not in xs: like Python, at the level of the comparisons */
         Token op = p->current;
@@ -789,8 +1020,11 @@ static AstNode *parse_if_statement(Parser *p) {
         return NULL;
     }
 
-    if (p->current.kind == TOKEN_ELSE) {
-        next(p);
+    /* V0.82: elif c { }, as Python: the same as else if c { } */
+    int elif = p->current.kind == TOKEN_IDENTIFIER && p->current.length == 4 && strncmp(p->current.start, "elif", 4) == 0;
+    if (elif) p->current.kind = TOKEN_IF;
+    if (p->current.kind == TOKEN_ELSE || elif) {
+        if (!elif) next(p);
         if (p->current.kind == TOKEN_IF) {
             /* V0.72: else if c { } (elif in Python): an else block holding that if */
             AstNode *inner = parse_if_statement(p);
@@ -1731,10 +1965,79 @@ static AstNode *make_assignment(Parser *p, Token start, AstNode *lhs, AstNode *v
     return n;
 }
 
+/* V0.84: the word del, followed by what it removes (del xs[i], del d[k]); del = 3 stays an assignment */
+static int at_del(Parser *p) {
+    if (p->current.kind != TOKEN_IDENTIFIER || p->current.length != 3 || memcmp(p->current.start, "del", 3) != 0)
+        return 0;
+    Lexer ahead = p->lexer;
+    return lexer_next(&ahead).kind == TOKEN_IDENTIFIER;
+}
+
 static AstNode *parse_identifier_statement(Parser *p) {
     Token start = p->current;
+    if (at_del(p)) {
+        /* V0.84: del xs[i] is xs.pop(i), del d[k] is d.pop(k), as statements */
+        next(p);
+        AstNode *target = parse_primary(p);
+        if (!target) return NULL;
+        if (target->kind != AST_INDEX || target->child_count != 2) {
+            fprintf(stderr, "parse error at %zu:%zu: del removes one element: del xs[i] or del d[k]\n",
+                    start.line, start.column);
+            p->had_error = 1;
+            ast_free(target);
+            return NULL;
+        }
+        AstNode *call = ast_new(AST_METHOD_CALL, "pop", 3);
+        AstNode *base = take_child(target, 0), *key = take_child(target, 1);
+        ast_free(target);
+        if (!call || !ast_add_child(call, base) || !ast_add_child(call, key)) {
+            fprintf(stderr, "clair: out of memory\n");
+            exit(EXIT_FAILURE);
+        }
+        call->line = start.line;
+        return make_node(AST_EXPR_STMT, NULL, call, NULL);
+    }
     AstNode *lhs = parse_primary(p);
     if (!lhs) return NULL;
+
+    if (lhs->kind == AST_METHOD_CALL && lhs->text && strcmp(lhs->text, "insert") == 0 && lhs->child_count == 3 &&
+        (lhs->children[0]->kind == AST_IDENTIFIER || is_field_chain(lhs->children[0]) || is_place(lhs->children[0]))) {
+        /*
+         * V0.84: xs.insert(i, v) is
+         *     let @insN = i ; xs.append(v) ; xs.@rotate(@insN)
+         * the append keeps v as any append does (texts of a loop, a full list), then @rotate moves it to i
+         */
+        char hidden[48];
+        snprintf(hidden, sizeof(hidden), "@ins%zu", ++p->hidden_count);
+        AstNode *block = ast_new(AST_BLOCK, "@splice", 7), *let = ast_new(AST_LET, hidden, strlen(hidden));
+        AstNode *receiver = ast_clone(lhs->children[0]);
+        AstNode *rotate = ast_new(AST_METHOD_CALL, "@rotate", 7), *where = identifier_node(hidden);
+        if (!block || !let || !receiver || !rotate || !where) {
+            fprintf(stderr, "clair: out of memory\n");
+            exit(EXIT_FAILURE);
+        }
+        let->line = start.line;
+        rotate->line = start.line;
+        AstNode *index = take_child(lhs, 1);
+        if (!ast_add_child(let, index) || !ast_add_child(block, let)) {
+            fprintf(stderr, "clair: out of memory\n");
+            exit(EXIT_FAILURE);
+        }
+        AstNode *target = lhs->children[0];
+        AstNode *kids[2] = { take_child(lhs, 2), NULL };     /* the value (the index went first) */
+        size_t count = 1;
+        if (target->kind != AST_IDENTIFIER) { kids[1] = take_child(lhs, 0); count = 2; }
+        AstNode *append = make_write(AST_LIST_APPEND, kids[1] ? kids[1] : target, kids, count);
+        for (size_t i = 0; i < 2; i++) ast_free(kids[i]);
+        ast_free(lhs);
+        if (!append || !ast_add_child(block, append) || !ast_add_child(rotate, receiver) || !ast_add_child(rotate, where) ||
+            !ast_add_child(block, make_node(AST_EXPR_STMT, NULL, rotate, NULL))) {
+            fprintf(stderr, "clair: out of memory\n");
+            exit(EXIT_FAILURE);
+        }
+        append->line = start.line;
+        return block;
+    }
 
     if (lhs->kind == AST_METHOD_CALL && lhs->text && strcmp(lhs->text, "append") == 0 &&
         (lhs->children[0]->kind == AST_IDENTIFIER || is_field_chain(lhs->children[0]) ||
@@ -1868,7 +2171,155 @@ static AstNode *parse_identifier_statement(Parser *p) {
     return NULL;
 }
 
+/* V0.80: the current token is the word w (try, except, finally, raise are not reserved: they are names elsewhere) */
+static int at_word(Parser *p, const char *w) {
+    size_t n = strlen(w);
+    return p->current.kind == TOKEN_IDENTIFIER && p->current.length == n && strncmp(p->current.start, w, n) == 0;
+}
+
+/* V0.80: { ... } after try, except, else, finally */
+static AstNode *parse_braced_block(Parser *p) {
+    if (!expect(p, TOKEN_LBRACE, "'{'")) return NULL;
+    AstNode *block = parse_block(p);
+    if (!block) return NULL;
+    if (!expect(p, TOKEN_RBRACE, "'}'")) { ast_free(block); return NULL; }
+    return block;
+}
+
+/* V0.80: except ValueError { }, except (KeyError, IndexError) as e { }, except { }, else { }, finally { } */
+static AstNode *parse_except_part(Parser *p, const char *kind) {
+    AstNode *part = ast_new(AST_EXCEPT, NULL, 0);
+    if (!part) return NULL;
+    if (kind) {
+        if (!ast_set_type(part, kind, strlen(kind))) { ast_free(part); return NULL; }
+    } else if (p->current.kind == TOKEN_IDENTIFIER || p->current.kind == TOKEN_LPAREN) {
+        int paren = p->current.kind == TOKEN_LPAREN;
+        if (paren) next(p);
+        char names[512];
+        size_t len = 0;
+        for (;;) {
+            Token name = p->current;
+            if (!expect(p, TOKEN_IDENTIFIER, "the name of an error (ValueError, KeyError...)")) { ast_free(part); return NULL; }
+            if (len + name.length + 2 > sizeof(names)) {
+                fprintf(stderr, "parse error at %zu:%zu: too many errors in one except\n", name.line, name.column);
+                p->had_error = 1;
+                ast_free(part);
+                return NULL;
+            }
+            if (len) names[len++] = ',';
+            memcpy(names + len, name.start, name.length);
+            len += name.length;
+            if (!paren || p->current.kind != TOKEN_COMMA) break;
+            next(p);
+        }
+        if (paren && !expect(p, TOKEN_RPAREN, "')'")) { ast_free(part); return NULL; }
+        if (!ast_set_type(part, names, len)) { ast_free(part); return NULL; }
+        if (p->current.kind == TOKEN_AS) {
+            next(p);
+            Token var = p->current;
+            if (!expect(p, TOKEN_IDENTIFIER, "a name after as")) { ast_free(part); return NULL; }
+            free(part->text);
+            part->text = malloc(var.length + 1);
+            if (!part->text) { ast_free(part); return NULL; }
+            memcpy(part->text, var.start, var.length);
+            part->text[var.length] = '\0';
+        }
+    } else if (p->current.kind == TOKEN_AS) {
+        fprintf(stderr, "parse error at %zu:%zu: write except Exception as e (every error), or except ValueError as e\n",
+                p->current.line, p->current.column);
+        p->had_error = 1;
+        ast_free(part);
+        return NULL;
+    }
+    AstNode *block = parse_braced_block(p);
+    if (!block || !ast_add_child(part, block)) { ast_free(block); ast_free(part); return NULL; }
+    return part;
+}
+
+/* V0.80: try { } then except parts, an else, a finally */
+static AstNode *parse_try_statement(Parser *p) {
+    Token at = p->current;
+    next(p);                                                    /* try */
+    AstNode *n = ast_new(AST_TRY, NULL, 0);
+    AstNode *body = n ? parse_braced_block(p) : NULL;
+    if (!body || !ast_add_child(n, body)) { ast_free(body); ast_free(n); return NULL; }
+    n->line = at.line;
+    int excepts = 0, has_else = 0, has_finally = 0;
+    for (;;) {
+        const char *kind = NULL;
+        if (at_word(p, "except")) {
+            if (has_else || has_finally) {
+                fprintf(stderr, "parse error at %zu:%zu: except goes before else and finally\n", p->current.line, p->current.column);
+                p->had_error = 1;
+                ast_free(n);
+                return NULL;
+            }
+            excepts++;
+        } else if (p->current.kind == TOKEN_ELSE && excepts && !has_else && !has_finally) {
+            kind = "@else";
+            has_else = 1;
+        } else if (at_word(p, "finally") && !has_finally) {
+            kind = "@finally";
+            has_finally = 1;
+        } else {
+            break;
+        }
+        next(p);
+        AstNode *part = parse_except_part(p, kind);
+        if (!part || !ast_add_child(n, part)) { ast_free(part); ast_free(n); return NULL; }
+    }
+    if (!excepts && !has_finally) {
+        fprintf(stderr, "parse error at %zu:%zu: a try needs an except { } or a finally { } after it\n", at.line, at.column);
+        clair_diag_show(80, ast_current_file, at.line, at.column, "try without except");
+        p->had_error = 1;
+        ast_free(n);
+        return NULL;
+    }
+    return n;
+}
+
+/* V0.80: raise ValueError("..."), raise ValueError, raise (alone: the error of the except, again) */
+static AstNode *parse_raise_statement(Parser *p) {
+    Token at = p->current;
+    next(p);                                                    /* raise */
+    AstNode *n = ast_new(AST_RAISE, NULL, 0);
+    if (!n) return NULL;
+    n->line = at.line;
+    if (p->current.kind != TOKEN_IDENTIFIER || p->current.line != at.line) return n;
+    Token name = p->current;
+    next(p);
+    n->text = malloc(name.length + 1);
+    if (!n->text) { ast_free(n); return NULL; }
+    memcpy(n->text, name.start, name.length);
+    n->text[name.length] = '\0';
+    if (p->current.kind == TOKEN_LPAREN) {
+        next(p);
+        if (p->current.kind != TOKEN_RPAREN) {
+            AstNode *message = parse_expression(p);
+            if (!message || !ast_add_child(n, message)) { ast_free(message); ast_free(n); return NULL; }
+        }
+        if (!expect(p, TOKEN_RPAREN, "')'")) { ast_free(n); return NULL; }
+    }
+    return n;
+}
+
 static AstNode *parse_statement(Parser *p) {
+    if (at_word(p, "try")) {                                    /* V0.80 */
+        Lexer ahead = p->lexer;
+        if (lexer_next(&ahead).kind == TOKEN_LBRACE) return parse_try_statement(p);
+    }
+    if (at_word(p, "raise")) {                                  /* V0.80 */
+        Lexer ahead = p->lexer;
+        Token after = lexer_next(&ahead);
+        if (after.kind == TOKEN_IDENTIFIER || after.kind == TOKEN_RBRACE || after.line != p->current.line)
+            return parse_raise_statement(p);
+    }
+    if (at_word(p, "except") || at_word(p, "finally")) {
+        fprintf(stderr, "parse error at %zu:%zu: %.*s goes right after the } of a try\n", p->current.line, p->current.column,
+                (int)p->current.length, p->current.start);
+        p->had_error = 1;
+        return NULL;
+    }
     if (p->current.kind == TOKEN_IDENTIFIER && p->current.length == 4 && strncmp(p->current.start, "test", 4) == 0) {
         Lexer ahead = p->lexer;
         if (lexer_next(&ahead).kind == TOKEN_STRING) {

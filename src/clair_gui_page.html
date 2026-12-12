@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Clair</title>
+<style>
+html, body { margin: 0; height: 100%; background: #000; overflow: hidden; touch-action: none;
+             -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+canvas { position: absolute; left: 0; top: 0; touch-action: none; }
+#clavier { position: fixed; right: 10px; top: 10px; width: 42px; height: 42px; border-radius: 21px; border: 0;
+           background: rgba(255, 255, 255, .14); color: #fff; font-size: 21px; z-index: 2; opacity: .35; display: none; }
+#saisie { position: fixed; left: -2000px; top: 0; width: 20px; height: 20px; opacity: 0; }
+#mot { position: fixed; left: 0; right: 0; top: 42%; text-align: center; color: #c8ccd8; font: 18px system-ui, sans-serif;
+       z-index: 3; display: none; text-shadow: 0 1px 3px #000; }
+</style>
+</head>
+<body>
+<canvas id="ecran"></canvas>
+<button id="clavier" title="clavier">⌨</button>
+<input id="saisie" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+<div id="mot"></div>
+<script>
+// V0.82 : la fenetre du module gui de Clair, dans le navigateur. Le programme envoie ce qu'il dessine
+// (des commandes binaires, voir src/clair_gui_rt.c), la page le dessine et renvoie le doigt, la souris
+// et le clavier. Une seule requete a la fois : la page demande l'image suivante en envoyant ses evenements.
+"use strict";
+const ecran = document.getElementById("ecran");
+const ctx = ecran.getContext("2d", { alpha: false });
+const mot = document.getElementById("mot"), clavier = document.getElementById("clavier"), saisie = document.getElementById("saisie");
+const page = Math.random().toString(36).slice(2) + Date.now().toString(36);
+const images = new Map();
+let W = 0, H = 0, remplir = 0, couleur = "rgba(0,0,0,1)", rgb = "rgb(0,0,0)";
+let evenements = [], bonjour = true, fini = false, pleinEssaye = false;
+let champ = null;
+
+function dire(texte) { mot.textContent = texte; mot.style.display = texte ? "block" : "none"; }
+// V0.82.1 : dans l'appli Clair Studio (activite Fenetre), la fenetre se ferme a la fin du programme
+function finir(texte) {
+  fini = true;
+  dire(texte);
+  if (window.ClairFenetre) setTimeout(() => window.ClairFenetre.fin(), 1500);
+}
+
+// la taille : la fenetre du programme (W x H) au plus grand dans la page, nette sur l'ecran du telephone
+function placer() {
+  if (remplir) { W = innerWidth; H = innerHeight; }
+  if (!W || !H) return;
+  const k = remplir ? 1 : Math.min(innerWidth / W, innerHeight / H);
+  const cw = W * k, ch = H * k, dpr = window.devicePixelRatio || 1;
+  ecran.style.width = cw + "px";
+  ecran.style.height = ch + "px";
+  ecran.style.left = (innerWidth - cw) / 2 + "px";
+  ecran.style.top = (innerHeight - ch) / 2 + "px";
+  const bw = Math.max(1, Math.round(cw * dpr)), bh = Math.max(1, Math.round(ch * dpr));
+  if (ecran.width !== bw || ecran.height !== bh) { ecran.width = bw; ecran.height = bh; }
+  ctx.setTransform(bw / W, 0, 0, bh / H, 0, 0);
+  ctx.fillStyle = ctx.strokeStyle = couleur;
+}
+
+addEventListener("resize", () => {
+  if (remplir) evenements.push("r " + innerWidth + " " + innerHeight);
+  placer();
+});
+
+// le doigt et la souris : des coordonnees de la fenetre du programme
+function ou(e) {
+  const r = ecran.getBoundingClientRect();
+  return ((e.clientX - r.left) * W / r.width).toFixed(2) + " " + ((e.clientY - r.top) * H / r.height).toFixed(2);
+}
+const bouton = (e) => e.button === 1 ? 2 : e.button === 2 ? 3 : 1;
+function pleinEcran() {
+  if (pleinEssaye || document.fullscreenElement || !document.documentElement.requestFullscreen) return;
+  pleinEssaye = true;
+  document.documentElement.requestFullscreen({ navigationUI: "hide" }).catch(() => {});
+}
+ecran.addEventListener("pointerdown", (e) => {
+  ecran.setPointerCapture(e.pointerId);
+  evenements.push("d " + ou(e) + " " + bouton(e));
+  if (e.pointerType === "touch") pleinEcran();
+  e.preventDefault();
+});
+ecran.addEventListener("pointermove", (e) => {
+  const m = "m " + ou(e), n = evenements.length;
+  if (n && evenements[n - 1].startsWith("m ")) evenements[n - 1] = m; else evenements.push(m);
+});
+ecran.addEventListener("pointerup", (e) => { evenements.push("u " + ou(e) + " " + bouton(e)); e.preventDefault(); });
+ecran.addEventListener("pointercancel", (e) => evenements.push("u " + ou(e) + " " + bouton(e)));
+ecran.addEventListener("wheel", (e) => { evenements.push("w " + (e.deltaY < 0 ? 1 : e.deltaY > 0 ? -1 : 0)); e.preventDefault(); },
+                       { passive: false });
+addEventListener("contextmenu", (e) => e.preventDefault());
+
+// le clavier : la touche (KeyboardEvent.code), et le texte tape
+const sansCode = { Enter: "Enter", Backspace: "Backspace", Tab: "Tab", Escape: "Escape", ArrowLeft: "ArrowLeft",
+                   ArrowRight: "ArrowRight", ArrowUp: "ArrowUp", ArrowDown: "ArrowDown", " ": "Space", Delete: "Delete" };
+const garder = new Set(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space", "Tab", "Backspace", "Enter"]);
+addEventListener("keydown", (e) => {
+  if (e.isComposing) return;
+  const code = e.code || sansCode[e.key] || "";
+  if (code && !e.repeat) evenements.push("k " + code);
+  if (e.key && [...e.key].length === 1 && !e.ctrlKey && !e.metaKey) {
+    evenements.push("t " + encodeURIComponent(e.key));
+    e.preventDefault();
+  } else if (garder.has(code)) e.preventDefault();
+});
+addEventListener("keyup", (e) => {
+  const code = e.code || sansCode[e.key] || "";
+  if (code) evenements.push("K " + code);
+});
+// le clavier du telephone : il s'ouvre sur un champ de saisie, cache
+if (matchMedia("(pointer: coarse)").matches) clavier.style.display = "block";
+clavier.addEventListener("click", () => {
+  if (document.activeElement === saisie) saisie.blur(); else saisie.focus();
+});
+saisie.addEventListener("input", () => {
+  if (saisie.value) evenements.push("t " + encodeURIComponent(saisie.value));
+  saisie.value = "";
+});
+
+addEventListener("pagehide", () => { if (!fini) navigator.sendBeacon("quit", page); });
+
+// les commandes du programme
+function lireTexte(dv, p, n) { return new TextDecoder().decode(new Uint8Array(dv.buffer, dv.byteOffset + p, n)); }
+
+function pixels(x, y, w, h) {
+  const t = document.createElement("canvas");
+  t.width = w;
+  t.height = h;
+  const c = t.getContext("2d");
+  c.imageSmoothingEnabled = false;
+  const kx = ecran.width / W, ky = ecran.height / H;
+  c.drawImage(ecran, x * kx, y * ky, w * kx, h * ky, 0, 0, w, h);
+  return c.getImageData(0, 0, w, h).data;
+}
+
+async function dessiner(dv) {
+  let p = 0;
+  const n = dv.byteLength;
+  const f = () => { const v = dv.getFloat32(p, true); p += 4; return v; };
+  const u = () => { const v = dv.getUint32(p, true); p += 4; return v; };
+  const b = () => dv.getUint8(p++);
+  while (p < n) {
+    const op = b();
+    switch (op) {
+      case 1:                                        // tout effacer
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.fillStyle = rgb;
+        ctx.fillRect(0, 0, ecran.width, ecran.height);
+        ctx.restore();
+        break;
+      case 2: {                                      // la couleur
+        const r = b(), g = b(), bl = b(), a = b();
+        couleur = "rgba(" + r + "," + g + "," + bl + "," + a / 255 + ")";
+        rgb = "rgb(" + r + "," + g + "," + bl + ")";
+        ctx.fillStyle = ctx.strokeStyle = couleur;
+        break;
+      }
+      case 3: {                                      // des rectangles pleins
+        for (let k = u(); k > 0; k--) ctx.fillRect(f(), f(), f(), f());
+        break;
+      }
+      case 4: {                                      // le bord d'un rectangle, d'un pixel
+        const x = f(), y = f(), w = f(), h = f();
+        if (w > 0 && h > 0) {
+          ctx.fillRect(x, y, w, 1);
+          if (h > 1) ctx.fillRect(x, y + h - 1, w, 1);
+          if (h > 2) { ctx.fillRect(x, y + 1, 1, h - 2); if (w > 1) ctx.fillRect(x + w - 1, y + 1, 1, h - 2); }
+        }
+        break;
+      }
+      case 5: {                                      // une ligne par des points
+        const k = u();
+        ctx.beginPath();
+        for (let i = 0; i < k; i++) { const x = f() + 0.5, y = f() + 0.5; if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y); }
+        ctx.lineWidth = 1;
+        ctx.lineCap = "square";
+        ctx.lineJoin = "miter";
+        ctx.stroke();
+        break;
+      }
+      case 6: { const x = f(), y = f(); ctx.fillRect(Math.floor(x), Math.floor(y), 1, 1); break; }
+      case 7: {                                      // des triangles d'une couleur
+        const r = b(), g = b(), bl = b(), a = b(), k = u();
+        ctx.beginPath();
+        for (let i = 0; i < k; i++) {
+          ctx.moveTo(f(), f()); ctx.lineTo(f(), f()); ctx.lineTo(f(), f()); ctx.closePath();
+        }
+        ctx.fillStyle = "rgba(" + r + "," + g + "," + bl + "," + a / 255 + ")";
+        ctx.fill();
+        ctx.fillStyle = couleur;
+        break;
+      }
+      case 8: {                                      // une image, tournee autour de son centre
+        const id = u(), x = f(), y = f(), w = f(), h = f(), angle = f();
+        const im = images.get(id);
+        if (!im) break;
+        if (!im.pret) await im.attente;
+        if (!im.bon) break;
+        if (angle === 0) ctx.drawImage(im.img, x, y, w, h);
+        else {
+          ctx.save();
+          ctx.translate(x + w / 2, y + h / 2);
+          ctx.rotate(angle * Math.PI / 180);
+          ctx.drawImage(im.img, -w / 2, -h / 2, w, h);
+          ctx.restore();
+        }
+        break;
+      }
+      case 9: { const k = u(); document.title = lireTexte(dv, p, k) || "Clair"; p += k; break; }
+      case 10: {                                     // une image a charger
+        const id = u(); u(); u();
+        const img = new Image(), im = { img, pret: false, bon: false };
+        img.src = "img/" + id + "?p=" + page;
+        im.attente = img.decode().then(() => { im.bon = true; }, () => {}).finally(() => { im.pret = true; });
+        images.set(id, im);
+        break;
+      }
+      case 11: {                                     // la fenetre : sa taille
+        W = u(); H = u(); remplir = b();
+        dire("");
+        placer();
+        break;
+      }
+      case 12: dire("Fenêtre fermée"); break;
+      case 13: { const x = u(), y = u(), w = u(), h = u(); return { pixels: pixels(x, y, w, h) }; }
+      case 14: return { fin: "Le programme est terminé." };
+      case 15: return { image: true };
+      case 16: return { fin: "La fenêtre est affichée dans un autre onglet." };
+      case 17: {                                     // une grille de valeurs : combien de la couleur
+        const r = b(), g = b(), bl = b(), a = b(), nx = u(), ny = u(), x = f(), y = f(), w = f(), h = f();
+        if (!champ || champ.width !== nx || champ.height !== ny) {
+          champ = document.createElement("canvas");
+          champ.width = nx;
+          champ.height = ny;
+          champ.c = champ.getContext("2d");
+          champ.data = champ.c.createImageData(nx, ny);
+        }
+        const d = champ.data.data, v = new Uint8Array(dv.buffer, dv.byteOffset + p, nx * ny);
+        for (let i = 0, j = 0; i < v.length; i++, j += 4) { d[j] = r; d[j + 1] = g; d[j + 2] = bl; d[j + 3] = v[i] * a / 255; }
+        p += nx * ny;
+        champ.c.putImageData(champ.data, 0, 0);
+        ctx.imageSmoothingEnabled = true;
+        ctx.drawImage(champ, x, y, w, h);
+        break;
+      }
+      default:
+        return { fin: "Commande inconnue " + op };
+    }
+  }
+  return {};
+}
+
+async function boucle() {
+  for (;;) {
+    let corps = bonjour ? "h " + page + " " + innerWidth + " " + innerHeight + "\n" : "";
+    corps += evenements.join("\n");
+    bonjour = false;
+    evenements = [];
+    let reponse;
+    try {
+      reponse = await fetch("frame", { method: "POST", body: corps, cache: "no-store" });
+    } catch (e) {
+      return finir("Le programme est terminé.");
+    }
+    if (reponse.status !== 200) return finir("Le programme est terminé.");
+    const etat = await dessiner(new DataView(await reponse.arrayBuffer()));
+    if (etat.pixels) {
+      try { await fetch("pixels", { method: "POST", body: etat.pixels }); } catch (e) { return finir("Le programme est terminé."); }
+      continue;
+    }
+    if (etat.fin) return finir(etat.fin);
+    if (etat.image) await new Promise(requestAnimationFrame);
+  }
+}
+boucle();
+</script>
+</body>
+</html>

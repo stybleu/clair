@@ -1,0 +1,25 @@
+42
+'Clair'
+'Clair 6'
+5.0
+True
+[1, 2, 3]
+11
+semantic error: undefined variable 'x'
+semantic error: incompatible types for '+': int and string
+100
+8
+3.5
+10
+grand
+Nom ? Guillaume
+'Bonjour Guillaume'
+41
+42
+True
+Clair runtime error: list index 5 out of bounds for length 2
+encore là
+à oublier
+  oublié
+  enregistré : console_test.cl
+  :inconnu : inconnu (:aide)

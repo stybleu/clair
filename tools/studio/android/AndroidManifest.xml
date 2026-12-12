@@ -4,8 +4,8 @@
      studio.sh la reconstruit et la propose a l'installation quand le telephone a une version plus ancienne. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="clair.studio"
-    android:versionCode="2"
-    android:versionName="0.71.8">
+    android:versionCode="5"
+    android:versionName="0.82.4">
 
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="34" />
 
@@ -37,6 +37,17 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- V0.82.1 : la fenetre d'un programme gui, en plein ecran (am start -n clair.studio/.Fenetre -d adresse) ;
+             une tache a part : le Studio ne bouge pas -->
+        <activity
+            android:name=".Fenetre"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="clair.studio.fenetre"
+            android:excludeFromRecents="true"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection" />
 
         <!-- V0.71.7 : Termux demande la version installee (am broadcast), pm lui est refuse sur Android 16 -->
         <receiver

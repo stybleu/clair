@@ -36,3 +36,7 @@ __pycache__/
 
 # V0.58 : Clair Studio garde son jeton et sa cle ici
 /tools/studio/data/
+
+# V0.79 : le budget garde tes operations ici (jamais sur GitHub), et son programme compile
+/exemples/budget/data/
+/exemples/budget/budget

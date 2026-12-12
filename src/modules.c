@@ -9,6 +9,7 @@
 #include "clair_nbody_module.h" /* V0.66: the module nbody (src/clair_nbody.cl) */
 #include "clair_json_module.h"  /* V0.77: the module json (src/clair_json.cl) */
 #include "clair_requests_module.h" /* V0.77: the module requests (src/clair_requests.cl) */
+#include "clair_pdf_module.h"     /* V0.79.1: the module pdf (src/clair_pdf.cl) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -284,6 +285,7 @@ static Module *load_module(const char *name, const char *from) {
                  : strcmp(name, "nbody") == 0 ? dup_text((const char *)clair_nbody_module_text)
                  : strcmp(name, "json") == 0 ? dup_text((const char *)clair_json_module_text)
                  : strcmp(name, "requests") == 0 ? dup_text((const char *)clair_requests_module_text)
+                 : strcmp(name, "pdf") == 0 ? dup_text((const char *)clair_pdf_module_text)          /* V0.79.1 */
                  : read_source(path);
     if (!source) {
         import_error(from, "no module named '%s' (no file %s)", name, path);

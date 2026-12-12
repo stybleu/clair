@@ -74,6 +74,42 @@ Token lexer_next(Lexer *l) {
     size_t line = l->line, column = l->column, start_pos = l->pos;
     char c = advance(l);
 
+    /* V0.81: f"total {x:.2f}" and f'...': the text between the quotes, read again by the parser */
+    if ((c == 'f' || c == 'F') && (peek(l) == '"' || peek(l) == '\'')) {
+        char quote = advance(l);
+        const char *content = l->source + l->pos;
+        int depth = 0;
+        for (;;) {
+            char d = peek(l);
+            if (d == '\0') return make_token(TOKEN_ERROR, content, l->pos - start_pos, line, column);
+            if (depth == 0) {
+                if (d == '\\' && peek_next(l) != '\0') { advance(l); advance(l); continue; }
+                if (d == quote) break;
+                if (d == '{' && peek_next(l) == '{') { advance(l); advance(l); continue; }
+                if (d == '{') depth = 1;
+                advance(l);
+                continue;
+            }
+            if (d == '\n') return make_token(TOKEN_ERROR, content, l->pos - start_pos, line, column);
+            if (d == '"' || d == '\'') {                 /* a text inside the braces: f"{d['a']}", f"{d["a"]}" */
+                advance(l);
+                while (peek(l) != '\0' && peek(l) != '\n' && peek(l) != d) {
+                    if (peek(l) == '\\' && peek_next(l) != '\0') advance(l);
+                    advance(l);
+                }
+                if (peek(l) != d) return make_token(TOKEN_ERROR, content, l->pos - start_pos, line, column);
+                advance(l);
+                continue;
+            }
+            if (d == '{' || d == '(' || d == '[') depth++;
+            else if (d == '}' || d == ')' || d == ']') depth--;
+            advance(l);
+        }
+        size_t len = (size_t)((l->source + l->pos) - content);
+        advance(l);
+        return make_token(TOKEN_FSTRING, content, len, line, column);
+    }
+
     if (is_ident_start(c)) {
         while (is_ident_part(peek(l))) advance(l);
         size_t len = l->pos - start_pos;
@@ -118,14 +154,14 @@ Token lexer_next(Lexer *l) {
                           l->source + start_pos, l->pos - start_pos, line, column);
     }
 
-    if (c == '"') {
+    if (c == '"' || c == '\'') {                       /* V0.81: 'abc' as well, as Python */
         const char *content = l->source + l->pos;
         size_t content_line = line, content_col = column;
-        while (peek(l) != '\0' && peek(l) != '"') {
+        while (peek(l) != '\0' && peek(l) != c) {
             if (peek(l) == '\\' && peek_next(l) != '\0') { advance(l); advance(l); }
             else advance(l);
         }
-        if (peek(l) != '"') return make_token(TOKEN_ERROR, content, l->pos - start_pos, content_line, content_col);
+        if (peek(l) != c) return make_token(TOKEN_ERROR, content, l->pos - start_pos, content_line, content_col);
         size_t len = (size_t)((l->source + l->pos) - content);
         advance(l);
         return make_token(TOKEN_STRING, content, len, line, column);
@@ -207,7 +243,7 @@ Token lexer_next(Lexer *l) {
 const char *token_kind_name(TokenKind kind) {
     switch (kind) {
         case TOKEN_EOF: return "EOF"; case TOKEN_IDENTIFIER: return "identifier"; case TOKEN_INTEGER: return "integer";
-        case TOKEN_FLOAT_LITERAL: return "float literal"; case TOKEN_STRING: return "string"; case TOKEN_CLASS: return "Class"; case TOKEN_DEF: return "def"; case TOKEN_ABSOLUE: return "absolue"; case TOKEN_RETURN: return "return";
+        case TOKEN_FLOAT_LITERAL: return "float literal"; case TOKEN_STRING: return "string"; case TOKEN_FSTRING: return "f-string"; case TOKEN_CLASS: return "Class"; case TOKEN_DEF: return "def"; case TOKEN_ABSOLUE: return "absolue"; case TOKEN_RETURN: return "return";
         case TOKEN_LET: return "let"; case TOKEN_INT: return "int"; case TOKEN_FLOAT: return "float"; case TOKEN_BOOL: return "bool"; case TOKEN_STRING_TYPE: return "string"; case TOKEN_LIST: return "list"; case TOKEN_DICT: return "dict";
         case TOKEN_TRUE: return "true"; case TOKEN_FALSE: return "false"; case TOKEN_AND: return "and";
         case TOKEN_OR: return "or"; case TOKEN_NOT: return "not"; case TOKEN_PRINT: return "print";

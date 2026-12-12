@@ -1,0 +1,9 @@
+taille 412 x 860
+appui 40 95 bouton 1
+touche space
+pixel 7,8,9
+copie True True
+nouvelle taille 500 x 700 : 500 x 700
+appui 40 95 bouton 1
+image PNG 412 x 860, BMP 412 x 860
+images 12, clics 2, espace 1, texte été

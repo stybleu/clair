@@ -112,6 +112,21 @@ MP='--LIMITE\r\nContent-Disposition: form-data; name="legende"\r\n\r\nma photo\r
     $C GET /docs/v/deux/x | tail -n 1
     $C GET /docs | sed -n 1p
     echo
+    echo '### V0.79 : {% for a, b in nom %}, web.add_row, web.rows, web.save_rows'
+    $C GET /colonnes
+    $C POST /colonnes 'corps=nom=Ada%09Lovelace&age=36' 'Content-Type: application/x-www-form-urlencoded' | sed -n 1,2p
+    $C POST /colonnes 'corps=nom=L%C3%A9o+%3Cb%3E&age=' 'Content-Type: application/x-www-form-urlencoded' | sed -n 1p
+    $C POST /colonnes 'corps=nom=Grace%0AHopper&age=85' 'Content-Type: application/x-www-form-urlencoded' | sed -n 1p
+    $C GET /colonnes
+    $C POST /colonnes/sans-ada | sed -n 1p
+    $C GET /colonnes | tail -n 3
+    $C GET /colonnes/faux
+    $C GET /colonnes/mal
+    echo '### V0.80 : try dans une route, raise pas attrape'
+    $C GET /essai/21
+    $C GET /essai/abc
+    $C GET /leve
+    $C GET /essai/5
     echo '### memoire'
     $C repete 300 /boucle/40
     $C GET /boucle/12
@@ -124,6 +139,7 @@ if ! diff tests/web/reponses.expected build/web_reponses.txt > build/web_diff.tx
 fi
 [ "$(cat build/web_site/recu.txt)" = "$(printf 'contenu\r\ndu fichier')" ] || { echo "web : fichier envoye mal recu" >&2; exit 1; }
 [ "$(cat build/web_site/data/compteur)" = 4 ] || { echo "web : data/compteur faux" >&2; exit 1; }
+[ "$(cat build/web_site/data/gens)" = "$(printf 'L\303\251o <b>\t\nGrace Hopper\t85')" ] || { echo "web : data/gens faux" >&2; exit 1; }
 
 # la memoire du serveur ne grandit pas avec les requetes
 cd build/web_site

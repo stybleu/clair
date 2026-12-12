@@ -4,7 +4,7 @@
  *   web_client PORT METHODE CHEMIN [corps=CORPS] [En-tete: valeur]...
  *       envoie une requete a 127.0.0.1:PORT et ecrit le code, quelques en-tetes
  *       (content-type, content-length, location, set-cookie, allow) et le corps ;
- *       dans CORPS, \r et \n sont des fins de ligne.
+ *       dans CORPS, \r et \n sont des fins de ligne ; fichier=CHEMIN envoie un fichier tel quel (V0.79.1).
  *   web_client PORT raw TEXTE
  *       envoie TEXTE tel quel (avec \r et \n) et ecrit la premiere ligne de la reponse.
  *   web_client PORT tete CHEMIN
@@ -141,6 +141,15 @@ int main(int argc, char **argv) {
     int first_header = 4;
     if (argc > 4 && strncmp(argv[4], "corps=", 6) == 0) {
         body = unescape(argv[4] + 6, &body_len);
+        first_header = 5;
+    } else if (argc > 4 && strncmp(argv[4], "fichier=", 8) == 0) {    /* V0.79.1: un corps binaire (un PDF envoye) */
+        FILE *f = fopen(argv[4] + 8, "rb");
+        if (!f) { perror(argv[4] + 8); return 1; }
+        char *data = malloc(64u << 20);
+        if (!data) return 1;
+        body_len = fread(data, 1, 64u << 20, f);
+        fclose(f);
+        body = data;
         first_header = 5;
     }
     char *answer = request(port, argv[2], argv[3], body, body_len, argv + first_header, argc - first_header, &len);

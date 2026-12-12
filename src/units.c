@@ -773,6 +773,12 @@ static void check_stmt_at(const AstNode *n) {
             if (n->child_count) unit_of(n->children[0]);
             for (size_t i = 1; i < n->child_count; i++) check_stmt(n->children[i]);
             return;
+        case AST_TRY:                                        /* V0.80: its block, then its except, else, finally */
+            for (size_t i = 0; i < n->child_count; i++) check_stmt(n->children[i]);
+            return;
+        case AST_EXCEPT:
+            if (n->child_count) check_stmt(n->children[0]);
+            return;
         default:
             for (size_t i = 0; i < n->child_count; i++) unit_of(n->children[i]);
             return;

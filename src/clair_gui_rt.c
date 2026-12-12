@@ -94,11 +94,28 @@ static struct {
     bool (*ReadSurfacePixel)(ClairSdlSurface *, int, int, uint8_t *, uint8_t *, uint8_t *, uint8_t *);
 } clair_sdl;
 
+static bool clair_web_install(void);              /* V0.82: the window in the browser, below */
+
+/*
+ * V0.82: where the window goes.  1: the browser (CLAIR_GUI=navigateur, or Termux without X11: no app
+ * to install), 0: SDL3 (CLAIR_GUI=sdl or x11), -1: SDL3 when it is there and can open a window, else
+ * the browser.
+ */
+static int clair_gui_where(void) {
+    const char *m = getenv("CLAIR_GUI");
+    if (m && m[0]) return strcasecmp(m, "sdl") == 0 || strcasecmp(m, "sdl3") == 0 || strcasecmp(m, "x11") == 0 ? 0 : 1;
+    const char *prefix = getenv("PREFIX");
+    if (prefix && strstr(prefix, "com.termux") && !getenv("DISPLAY") && !getenv("WAYLAND_DISPLAY")) return 1;
+    return -1;
+}
+
 /* loads SDL3 (once); false when it is not there */
 static bool clair_sdl_load(void) {
     if (clair_sdl.lib) return true;
+    int where = clair_gui_where();
+    if (where == 1) return clair_web_install();
     const char *forced = getenv("CLAIR_SDL3");
-    if (forced && strcmp(forced, "none") == 0) return false;   /* the tests: as if SDL3 were not there */
+    if (forced && strcmp(forced, "none") == 0) return where < 0 ? clair_web_install() : false;   /* the tests: as if SDL3 were not there */
     const char *prefix = getenv("PREFIX");
     const char *names[6] = { getenv("CLAIR_SDL3"), NULL, NULL, "libSDL3.so.0", "libSDL3.so", "libSDL3.0.dylib" };
     static char p1[600], p2[600];
@@ -110,7 +127,7 @@ static bool clair_sdl_load(void) {
     }
     void *lib = NULL;
     for (int i = 0; i < 6 && !lib; i++) if (names[i] && names[i][0]) lib = dlopen(names[i], RTLD_NOW | RTLD_LOCAL);
-    if (!lib) return false;
+    if (!lib) return where < 0 ? clair_web_install() : false;
 #define CLAIR_SDL_SYM(field, name, needed) \
     do { *(void **)&clair_sdl.field = dlsym(lib, name); if (!clair_sdl.field && (needed)) { dlclose(lib); return false; } } while (0)
     CLAIR_SDL_SYM(Init, "SDL_Init", 1);
@@ -219,6 +236,7 @@ static struct {
     int nevents;
     bool keys_before[CLAIR_SDL_SCANCODES], keys_now[CLAIR_SDL_SCANCODES];
     uint32_t mouse_before, mouse_now;            /* bit b-1: button b held */
+    uint32_t mouse_later;                        /* V0.82.1: let go in the frame it was pressed: at the next frame */
     float mx, my, wheel;
     uint64_t frame_ns, last_ns, start_ns, fps_ns;
     double dt, fps;
@@ -236,6 +254,1136 @@ static struct {
 _Noreturn static void clair_gui_fail(const char *what, const char *detail) {
     fprintf(stderr, "Clair runtime error: %s%s\n", what, detail ? detail : "");
     exit(EXIT_FAILURE);
+}
+
+/*
+ * ---- V0.82: the window in the browser (Chrome on the phone): no SDL3, no X11 ----
+ *
+ * The functions of clair_sdl above are replaced by the ones below: the rest of the module (and the
+ * window of nbody) is the same.  The program serves a page on 127.0.0.1 (src/clair_gui_page.html) and
+ * opens it (termux-open-url in Termux, CLAIR_GUI_OPEN="command" elsewhere: $1 is the address).
+ * What is drawn is kept as small commands; present() hands them to the page, which draws them on a
+ * canvas and sends back what the finger, the mouse and the keyboard did:
+ *
+ *     page                                         program
+ *     POST frame (events since the last time)  ->  kept until present()
+ *                                              <-  the commands of the frame (binary, see below)
+ *     GET img/N                                ->  the file of an image
+ *     POST pixels (after a READ command)       ->  w.pixel(), w.screenshot()
+ *     sendBeacon quit (the page goes away)     ->  quit, if no page comes back within 2 s
+ *
+ * The commands (little endian): 1 clear, 2 color r g b a, 3 rectangles n (x y w h)*, 4 a frame x y w h,
+ * 5 lines n (x y)*, 6 point x y, 7 triangles r g b a n (x y)*3n, 8 image id x y w h angle, 9 title,
+ * 10 image id w h (load img/id), 11 size w h fill, 12 the window closed, 13 read x y w h, 14 end of the
+ * program, 15 present, 16 another page shows the window, 17 field r g b a nx ny x y w h (nx*ny bytes).
+ */
+
+#include <arpa/inet.h>
+#include <errno.h>
+#include <netinet/in.h>
+#include <poll.h>
+
+#define CLAIR_WEB_CONNS 16
+
+typedef struct {
+    int fd;
+    char *buf;
+    size_t len, cap;
+    int held;                          /* a POST frame waiting for the next commands */
+} ClairWebConn;
+
+typedef struct { unsigned char *data; size_t len; const char *mime; int w, h, alive, sent; } ClairWebImage;
+
+static struct {
+    int on, fd, port, connected;
+    char token[40], url[160], err[300];
+    ClairWebConn c[CLAIR_WEB_CONNS];
+    unsigned char *cmd;
+    size_t cmd_len, cmd_cap;
+    char *ev;                          /* the events received: one per line, read by PollEvent */
+    size_t ev_len, ev_cap, ev_pos;
+    char page[40];                     /* the page that shows the window */
+    int page_new;                      /* it has not received the window yet */
+    double vw, vh;                     /* its size (CSS pixels) */
+    int w, h, fill, window;
+    char title[256];
+    uint8_t r, g, b, a;
+    ClairWebImage *img;
+    int nimg, capimg;
+    unsigned char *pixels;
+    size_t pixels_len;
+    int pixels_ready;
+    uint64_t quit_at;                  /* the page went away at this time */
+    int quit;
+    char text[96];                     /* the text of the last text event */
+    pid_t opener;                      /* V0.82.1: the command that opens the page, while it runs */
+    uint64_t gen, read_gen;            /* commands added; when the last pixel was read */
+    int read_x, read_y;
+    unsigned char read_px[4];
+} clair_web;
+
+static uint64_t clair_web_ticks(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
+}
+
+static void clair_web_grow(unsigned char **p, size_t *cap, size_t need) {
+    if (need <= *cap) return;
+    size_t c = *cap ? *cap : 4096;
+    while (c < need) c *= 2;
+    unsigned char *q = realloc(*p, c);
+    if (!q) clair_gui_fail("out of memory", NULL);
+    *p = q;
+    *cap = c;
+}
+
+static void clair_web_put(const void *data, size_t n) {
+    clair_web.gen++;
+    clair_web_grow(&clair_web.cmd, &clair_web.cmd_cap, clair_web.cmd_len + n);
+    memcpy(clair_web.cmd + clair_web.cmd_len, data, n);
+    clair_web.cmd_len += n;
+}
+
+static void clair_web_u8(unsigned v) { unsigned char b = (unsigned char)v; clair_web_put(&b, 1); }
+static void clair_web_u32(uint32_t v) {
+    unsigned char b[4] = { (unsigned char)v, (unsigned char)(v >> 8), (unsigned char)(v >> 16), (unsigned char)(v >> 24) };
+    clair_web_put(b, 4);
+}
+static void clair_web_f32(float v) { uint32_t u; memcpy(&u, &v, 4); clair_web_u32(u); }
+
+/* ---- the server ---- */
+
+static void clair_web_close_conn(ClairWebConn *c) {
+    if (c->fd >= 0) close(c->fd);
+    c->fd = -1;
+    c->len = 0;
+    c->held = 0;
+}
+
+/* writes all of it (the socket does not block: waits when it is full) */
+static int clair_web_send(ClairWebConn *c, const void *data, size_t n) {
+    const char *p = data;
+    while (n > 0 && c->fd >= 0) {
+        ssize_t k = send(c->fd, p, n, MSG_NOSIGNAL);
+        if (k > 0) { p += k; n -= (size_t)k; continue; }
+        if (k < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+            struct pollfd w = { c->fd, POLLOUT, 0 };
+            if (poll(&w, 1, 5000) <= 0) { clair_web_close_conn(c); return 0; }
+            continue;
+        }
+        clair_web_close_conn(c);
+        return 0;
+    }
+    return c->fd >= 0;
+}
+
+static void clair_web_reply(ClairWebConn *c, int status, const char *type, const void *body, size_t n) {
+    char head[400];
+    const char *word = status == 200 ? "OK" : status == 204 ? "No Content" : "Not Found";
+    int k = snprintf(head, sizeof(head), "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\n"
+                     "Cache-Control: no-store\r\nConnection: keep-alive\r\n\r\n", status, word, type, n);
+    if (clair_web_send(c, head, (size_t)k) && n) clair_web_send(c, body, n);
+}
+
+/* the events of the page: "d x y button", "u ...", "m x y", "w dy", "k code", "K code", "t text", "r w h", "q" */
+static void clair_web_add_events(const char *body, size_t n) {
+    if (!n) return;
+    clair_web_grow((unsigned char **)&clair_web.ev, &clair_web.ev_cap, clair_web.ev_len + n + 2);
+    memcpy(clair_web.ev + clair_web.ev_len, body, n);
+    clair_web.ev_len += n;
+    clair_web.ev[clair_web.ev_len++] = '\n';
+    clair_web.ev[clair_web.ev_len] = '\0';
+}
+
+/* the page (src/clair_gui_page.html, written before this runtime by the compiler) */
+static void clair_web_page_page(ClairWebConn *c) {
+    clair_web_reply(c, 200, "text/html; charset=utf-8", clair_web_page, strlen(clair_web_page));
+}
+
+/* one request (with its body): what it asks */
+static void clair_web_request(ClairWebConn *c, const char *method, const char *path, char *body, size_t n) {
+    size_t t = strlen(clair_web.token);
+    if (path[0] != '/' || strncmp(path + 1, clair_web.token, t) != 0 || path[1 + t] != '/') {
+        clair_web_reply(c, 404, "text/plain", "", 0);
+        return;
+    }
+    const char *what = path + 2 + t;
+    if (strcmp(method, "GET") == 0 && (what[0] == '\0' || what[0] == '?')) {
+        clair_web_page_page(c);
+    } else if (strcmp(method, "GET") == 0 && strncmp(what, "img/", 4) == 0) {
+        int id = atoi(what + 4);
+        if (id >= 1 && id <= clair_web.nimg && clair_web.img[id - 1].alive)
+            clair_web_reply(c, 200, clair_web.img[id - 1].mime, clair_web.img[id - 1].data, clair_web.img[id - 1].len);
+        else clair_web_reply(c, 404, "text/plain", "", 0);
+    } else if (strcmp(method, "POST") == 0 && strcmp(what, "frame") == 0) {
+        if (n >= 2 && body[0] == 'h' && body[1] == ' ') {          /* a page arrives: h id width height */
+            char id[40] = "";
+            double vw = 0, vh = 0;
+            sscanf(body + 2, "%39s %lf %lf", id, &vw, &vh);
+            for (int i = 0; i < CLAIR_WEB_CONNS; i++) {               /* the other page stops */
+                ClairWebConn *o = &clair_web.c[i];
+                if (o != c && o->fd >= 0 && o->held) {
+                    unsigned char stop = 16;
+                    o->held = 0;
+                    clair_web_reply(o, 200, "application/octet-stream", &stop, 1);
+                }
+            }
+            snprintf(clair_web.page, sizeof(clair_web.page), "%s", id);
+            clair_web.page_new = 1;
+            clair_web.quit_at = 0;
+            if (vw > 0 && vh > 0) {
+                if (clair_web.fill && clair_web.connected && (vw != clair_web.vw || vh != clair_web.vh)) {
+                    char r[80];
+                    int k = snprintf(r, sizeof(r), "r %.0f %.0f", vw, vh);
+                    clair_web_add_events(r, (size_t)k);
+                }
+                clair_web.vw = vw;
+                clair_web.vh = vh;
+            }
+            clair_web.connected = 1;
+            char *nl = memchr(body, '\n', n);
+            if (nl) clair_web_add_events(nl + 1, n - (size_t)(nl + 1 - body));
+        } else {
+            clair_web_add_events(body, n);
+        }
+        c->held = 1;
+    } else if (strcmp(method, "POST") == 0 && strcmp(what, "pixels") == 0) {
+        free(clair_web.pixels);
+        clair_web.pixels = malloc(n ? n : 1);
+        if (clair_web.pixels) memcpy(clair_web.pixels, body, n);
+        clair_web.pixels_len = clair_web.pixels ? n : 0;
+        clair_web.pixels_ready = 1;
+        clair_web_reply(c, 204, "text/plain", "", 0);
+    } else if (strcmp(method, "POST") == 0 && strcmp(what, "quit") == 0) {
+        if (n > 0 && strncmp(body, clair_web.page, n) == 0 && strlen(clair_web.page) == n) clair_web.quit_at = clair_web_ticks();
+        clair_web_reply(c, 204, "text/plain", "", 0);
+    } else {
+        clair_web_reply(c, 404, "text/plain", "", 0);
+    }
+}
+
+/* the requests that are there in full */
+static void clair_web_read_requests(ClairWebConn *c) {
+    for (;;) {
+        if (c->fd < 0 || c->held) return;                /* a held request is answered first */
+        char *end = NULL;
+        for (size_t i = 0; i + 3 < c->len; i++) {
+            if (c->buf[i] == '\r' && c->buf[i + 1] == '\n' && c->buf[i + 2] == '\r' && c->buf[i + 3] == '\n') { end = c->buf + i; break; }
+        }
+        if (!end) return;
+        size_t head = (size_t)(end - c->buf) + 4, body = 0;
+        char method[8] = "", path[300] = "";
+        sscanf(c->buf, "%7s %299s", method, path);
+        for (char *p = c->buf; p < end; p++) {
+            if ((p == c->buf || p[-1] == '\n') && strncasecmp(p, "content-length:", 15) == 0) body = (size_t)strtoul(p + 15, NULL, 10);
+        }
+        if (body > 256u * 1024 * 1024) { clair_web_close_conn(c); return; }
+        if (c->len < head + body) return;
+        char *b = malloc(body + 1);
+        if (!b) clair_gui_fail("out of memory", NULL);
+        memcpy(b, c->buf + head, body);
+        b[body] = '\0';
+        memmove(c->buf, c->buf + head + body, c->len - head - body);
+        c->len -= head + body;
+        clair_web_request(c, method, path, b, body);
+        free(b);
+    }
+}
+
+/* waits at most ms for what comes (connections, requests), and answers it */
+static void clair_web_poll(int ms) {
+    struct pollfd p[CLAIR_WEB_CONNS + 1];
+    int who[CLAIR_WEB_CONNS + 1], n = 0;
+    p[n].fd = clair_web.fd; p[n].events = POLLIN; p[n].revents = 0; who[n++] = -1;
+    for (int i = 0; i < CLAIR_WEB_CONNS; i++) {
+        if (clair_web.c[i].fd < 0) continue;
+        p[n].fd = clair_web.c[i].fd; p[n].events = POLLIN; p[n].revents = 0; who[n++] = i;
+    }
+    if (poll(p, (nfds_t)n, ms) <= 0) return;
+    for (int k = 0; k < n; k++) {
+        if (!p[k].revents) continue;
+        if (who[k] < 0) {
+            int s = accept(clair_web.fd, NULL, NULL);
+            if (s < 0) continue;
+            fcntl(s, F_SETFL, fcntl(s, F_GETFL) | O_NONBLOCK);
+            int slot = -1;
+            for (int i = 0; i < CLAIR_WEB_CONNS && slot < 0; i++) if (clair_web.c[i].fd < 0) slot = i;
+            if (slot < 0) { close(s); continue; }
+            clair_web.c[slot].fd = s;
+            clair_web.c[slot].len = 0;
+            clair_web.c[slot].held = 0;
+            continue;
+        }
+        ClairWebConn *c = &clair_web.c[who[k]];
+        for (;;) {
+            if (c->cap - c->len < 65536) {
+                size_t cap = c->cap ? c->cap * 2 : 131072;
+                char *q = realloc(c->buf, cap);
+                if (!q) clair_gui_fail("out of memory", NULL);
+                c->buf = q;
+                c->cap = cap;
+            }
+            ssize_t r = recv(c->fd, c->buf + c->len, c->cap - c->len, 0);
+            if (r > 0) { c->len += (size_t)r; continue; }
+            if (r == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) clair_web_close_conn(c);
+            break;
+        }
+        clair_web_read_requests(c);
+    }
+}
+
+static ClairWebConn *clair_web_held(void) {
+    for (int i = 0; i < CLAIR_WEB_CONNS; i++) if (clair_web.c[i].fd >= 0 && clair_web.c[i].held) return &clair_web.c[i];
+    return NULL;
+}
+
+/* the page went away 2 s ago and no other came: the window is closed */
+static int clair_web_gone(void) {
+    if (clair_web.quit_at && clair_web_ticks() - clair_web.quit_at > 2000000000ull) {
+        clair_web.quit_at = 0;
+        clair_web.quit = 1;
+        return 1;
+    }
+    return clair_web.quit;
+}
+
+/* what a new page needs first: the window, its title, the color, the images */
+static void clair_web_preamble(unsigned char **out, size_t *len, size_t *cap) {
+    size_t keep = clair_web.cmd_len;
+    unsigned char *saved = clair_web.cmd;
+    size_t saved_cap = clair_web.cmd_cap;
+    clair_web.cmd = NULL;
+    clair_web.cmd_len = clair_web.cmd_cap = 0;
+    if (clair_web.window) {
+        clair_web_u8(11); clair_web_u32((uint32_t)clair_web.w); clair_web_u32((uint32_t)clair_web.h); clair_web_u8((unsigned)clair_web.fill);
+        size_t n = strlen(clair_web.title);
+        clair_web_u8(9); clair_web_u32((uint32_t)n); clair_web_put(clair_web.title, n);
+    }
+    clair_web_u8(2); clair_web_u8(clair_web.r); clair_web_u8(clair_web.g); clair_web_u8(clair_web.b); clair_web_u8(clair_web.a);
+    for (int i = 0; i < clair_web.nimg; i++) {
+        if (!clair_web.img[i].alive) continue;
+        clair_web_u8(10); clair_web_u32((uint32_t)(i + 1)); clair_web_u32((uint32_t)clair_web.img[i].w); clair_web_u32((uint32_t)clair_web.img[i].h);
+    }
+    *out = clair_web.cmd;
+    *len = clair_web.cmd_len;
+    *cap = clair_web.cmd_cap;
+    clair_web.cmd = saved;
+    clair_web.cmd_len = keep;
+    clair_web.cmd_cap = saved_cap;
+}
+
+/*
+ * hands the commands to the page, ending with last (15 present, 13 read, 12 closed, 14 end); waits
+ * for its request (at most wait_ms, -1: as long as needed).  0 when no page took them.
+ */
+static int clair_web_flush(unsigned last, int wait_ms) {
+    clair_web_u8(last);
+    uint64_t start = clair_web_ticks();
+    int told = 0;
+    for (;;) {
+        ClairWebConn *c = clair_web_held();
+        if (c) {
+            unsigned char *pre = NULL;
+            size_t pre_len = 0, pre_cap = 0;
+            if (clair_web.page_new) clair_web_preamble(&pre, &pre_len, &pre_cap);
+            clair_web.page_new = 0;
+            c->held = 0;
+            if (pre_len) {
+                clair_web_grow(&pre, &pre_cap, pre_len + clair_web.cmd_len);
+                memcpy(pre + pre_len, clair_web.cmd, clair_web.cmd_len);
+                clair_web_reply(c, 200, "application/octet-stream", pre, pre_len + clair_web.cmd_len);
+            } else {
+                clair_web_reply(c, 200, "application/octet-stream", clair_web.cmd, clair_web.cmd_len);
+            }
+            free(pre);
+            clair_web.cmd_len = 0;
+            clair_web_read_requests(c);          /* what came behind it */
+            return 1;
+        }
+        if (clair_web_gone()) { clair_web.cmd_len = 0; return 0; }
+        uint64_t spent = (clair_web_ticks() - start) / 1000000ull;
+        if (wait_ms >= 0 && spent >= (uint64_t)wait_ms) { clair_web.cmd_len--; return 0; }
+        if (clair_web.opener > 0) {                      /* V0.82.1: the command that opens the page is done */
+            int st = 0;
+            if (waitpid(clair_web.opener, &st, WNOHANG) == clair_web.opener) {
+                clair_web.opener = 0;
+                if (!clair_web.connected && (!WIFEXITED(st) || WEXITSTATUS(st) != 0))
+                    fprintf(stderr, "gui: the browser could not be opened (code %d)\n", WIFEXITED(st) ? WEXITSTATUS(st) : -1);
+            }
+        }
+        if (!told && !clair_web.connected && spent > 8000) {
+            fprintf(stderr, "gui: no page yet: open %s in Chrome\n"
+                            "     (in Termux: long press, More, Select URL)\n", clair_web.url);
+            told = 1;
+        }
+        if (getenv("CLAIR_GUI_FRAMES") && spent > 60000) clair_gui_fail("gui: no browser came in 60 s (CLAIR_GUI_FRAMES)", NULL);
+        clair_web_poll(wait_ms < 0 ? 200 : (int)(wait_ms - spent < 200 ? wait_ms - spent : 200));
+    }
+}
+
+/* ---- the functions of SDL3, for the browser ---- */
+
+/*
+ * V0.82.2: a program started in Termux, while Clair Studio runs, shows its window in the Studio: it reads
+ * the key and the port of the Studio ($HOME/clair/tools/studio/data/jeton and port, or CLAIR_STUDIO_DONNEES)
+ * and sends the address of its page (POST /api/fenetre?t=key).  studio_url gets the address of the Studio.
+ * 1 when the Studio took it.
+ */
+static int clair_web_read_small(const char *dir, const char *name, char *out, size_t n) {
+    char path[700];
+    snprintf(path, sizeof(path), "%s/%s", dir, name);
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    size_t k = fread(out, 1, n - 1, f);
+    fclose(f);
+    out[k] = '\0';
+    while (k > 0 && (out[k - 1] == '\n' || out[k - 1] == '\r' || out[k - 1] == ' ')) out[--k] = '\0';
+    return k > 0;
+}
+
+static int clair_web_to_studio(char *studio_url, size_t n) {
+    char dir[600], key[80], port_text[16];
+    const char *d = getenv("CLAIR_STUDIO_DONNEES"), *home = getenv("HOME");
+    if (d && d[0]) snprintf(dir, sizeof(dir), "%s", d);
+    else if (home) snprintf(dir, sizeof(dir), "%s/clair/tools/studio/data", home);
+    else return 0;
+    if (!clair_web_read_small(dir, "jeton", key, sizeof(key))) return 0;
+    for (const char *p = key; *p; p++) if (!isalnum((unsigned char)*p)) return 0;
+    int port = clair_web_read_small(dir, "port", port_text, sizeof(port_text)) ? atoi(port_text) : 8090;
+    if (port <= 0 || port > 65535) return 0;
+    int s = socket(AF_INET, SOCK_STREAM, 0);
+    if (s < 0) return 0;
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof(a));
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    a.sin_port = htons((uint16_t)port);
+    struct timeval tv = { 1, 0 };
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    char req[900], rep[64] = "";
+    /* Host with its port: the server of the Studio (module web) refuses any other */
+    int k = snprintf(req, sizeof(req), "POST /api/fenetre?t=%s HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nContent-Length: %zu\r\n"
+                     "Connection: close\r\n\r\n%s", key, port, strlen(clair_web.url), clair_web.url);
+    int ok = connect(s, (struct sockaddr *)&a, sizeof(a)) == 0 && send(s, req, (size_t)k, MSG_NOSIGNAL) == k &&
+             recv(s, rep, sizeof(rep) - 1, 0) > 12 && strncmp(rep + 9, "200", 3) == 0;
+    close(s);
+    if (ok) snprintf(studio_url, n, "http://127.0.0.1:%d/?t=%s", port, key);
+    return ok;
+}
+
+static bool clair_web_Init(uint32_t flags) {
+    (void)flags;
+    if (clair_web.fd > 0) return true;
+    signal(SIGPIPE, SIG_IGN);
+    for (int i = 0; i < CLAIR_WEB_CONNS; i++) clair_web.c[i].fd = -1;
+    int s = socket(AF_INET, SOCK_STREAM, 0);
+    if (s < 0) { snprintf(clair_web.err, sizeof(clair_web.err), "socket: %s", strerror(errno)); return false; }
+    int one = 1;
+    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof(a));
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    const char *port = getenv("CLAIR_GUI_PORT");
+    a.sin_port = htons((uint16_t)(port ? atoi(port) : 0));
+    socklen_t al = sizeof(a);
+    if (bind(s, (struct sockaddr *)&a, sizeof(a)) != 0 || listen(s, 16) != 0 || getsockname(s, (struct sockaddr *)&a, &al) != 0) {
+        snprintf(clair_web.err, sizeof(clair_web.err), "the port %s: %s", port ? port : "0", strerror(errno));
+        close(s);
+        return false;
+    }
+    fcntl(s, F_SETFL, fcntl(s, F_GETFL) | O_NONBLOCK);
+    clair_web.fd = s;
+    clair_web.port = ntohs(a.sin_port);
+    unsigned char rnd[12];
+    int u = open("/dev/urandom", O_RDONLY);
+    if (u < 0 || read(u, rnd, sizeof(rnd)) != (ssize_t)sizeof(rnd)) {
+        uint64_t t = clair_web_ticks() ^ ((uint64_t)getpid() << 32);
+        for (size_t i = 0; i < sizeof(rnd); i++) { t = t * 6364136223846793005ull + 1442695040888963407ull; rnd[i] = (unsigned char)(t >> 56); }
+    }
+    if (u >= 0) close(u);
+    for (size_t i = 0; i < sizeof(rnd); i++) snprintf(clair_web.token + 2 * i, 3, "%02x", rnd[i]);
+    snprintf(clair_web.url, sizeof(clair_web.url), "http://127.0.0.1:%d/%s/", clair_web.port, clair_web.token);
+    clair_web.r = clair_web.g = clair_web.b = 0;
+    clair_web.a = 255;
+    /*
+     * V0.82.1: where the page opens.
+     *  - in Clair Studio (CLAIR_GUI_STUDIO=1): a line ESC[clair:gui address] that the Studio replaces by the
+     *    window, over the editor (in Chrome as in the app): nothing to open;
+     *  - CLAIR_GUI_OPEN="command \"$1\"" ($1: the address; empty: nothing);
+     *  - in Termux: the app Clair Studio (its activity Fenetre, full screen), else Chrome (termux-open-url),
+     *    as studio.sh opens the Studio: sh found in the PATH, after a second;
+     *  - a desktop: xdg-open.
+     */
+    const char *how = getenv("CLAIR_GUI_OPEN"), *studio = getenv("CLAIR_GUI_STUDIO");
+    char cmd[900] = "", studio_url[200] = "";
+    int in_studio = 0;
+    const char *prefix = getenv("PREFIX");
+    char tou[600] = "";
+    if (prefix) snprintf(tou, sizeof(tou), "%s/bin/am", prefix);
+    if (how) snprintf(cmd, sizeof(cmd), "%s", how);
+    else if (studio && strcmp(studio, "1") == 0) {
+        printf("\x1b[clair:gui %s]\n", clair_web.url);
+        fflush(stdout);
+    } else if (clair_web_to_studio(studio_url, sizeof(studio_url))) {
+        /* V0.82.2: Clair Studio shows the window; it comes to the front (the app, else its page in Chrome) */
+        in_studio = 1;
+        if (tou[0] && access(tou, X_OK) == 0)
+            snprintf(cmd, sizeof(cmd), "r=\"$(am start -n clair.studio/.Studio 2>&1)\" || r=Error; "
+                     "case \"$r\" in *rror*|*xception*|*enial*) termux-open-url \"%s\";; esac", studio_url);
+    } else if (tou[0] && access(tou, X_OK) == 0) {
+        snprintf(cmd, sizeof(cmd), "sleep 1; r=\"$(am start -n clair.studio/.Fenetre -a android.intent.action.VIEW -d \"$1\" 2>&1)\" || r=Error; "
+                 "case \"$r\" in *rror*|*xception*|*enial*) termux-open-url \"$1\";; esac");
+    } else if ((getenv("DISPLAY") || getenv("WAYLAND_DISPLAY")) && access("/usr/bin/xdg-open", X_OK) == 0) {
+        snprintf(cmd, sizeof(cmd), "xdg-open \"$1\"");
+    }
+    if (in_studio) fprintf(stderr, "gui: the window is in Clair Studio (%s)\n", clair_web.url);
+    else if (!studio || strcmp(studio, "1") != 0 || how) fprintf(stderr, "gui: the window is in the browser: %s\n", clair_web.url);
+    if (cmd[0]) {
+        fflush(stdout);
+        fflush(stderr);
+        pid_t child = fork();
+        if (child == 0) {
+            int null = open("/dev/null", O_RDWR);
+            if (null >= 0) { dup2(null, 0); dup2(null, 1); if (null > 2) close(null); }
+            close(clair_web.fd);
+            execlp("sh", "sh", "-c", cmd, "sh", clair_web.url, (char *)NULL);
+            execl("/system/bin/sh", "sh", "-c", cmd, "sh", clair_web.url, (char *)NULL);
+            _exit(127);
+        }
+        clair_web.opener = child > 0 ? child : 0;
+    }
+    /* the page comes: its size is the size of the screen */
+    clair_web_flush(15, -1);
+    return clair_web.connected;
+}
+
+static void clair_web_Quit(void) {
+    if (clair_web.fd <= 0) return;
+    clair_web.cmd_len = 0;
+    clair_web_flush(14, 1500);
+    for (int i = 0; i < CLAIR_WEB_CONNS; i++) if (clair_web.c[i].fd >= 0) clair_web_close_conn(&clair_web.c[i]);
+    close(clair_web.fd);
+    clair_web.fd = 0;
+    for (int i = 0; i < clair_web.nimg; i++) free(clair_web.img[i].data);
+    free(clair_web.img);
+    clair_web.img = NULL;
+    clair_web.nimg = clair_web.capimg = 0;
+}
+
+static const char *clair_web_GetError(void) { return clair_web.err; }
+static uint32_t clair_web_GetPrimaryDisplay(void) { return 1; }
+
+static bool clair_web_GetDisplayBounds(uint32_t id, ClairSdlRect *r) {
+    (void)id;
+    r->x = r->y = 0;
+    r->w = clair_web.vw > 0 ? (int)clair_web.vw : 800;
+    r->h = clair_web.vh > 0 ? (int)clair_web.vh : 600;
+    return true;
+}
+
+static void clair_web_size_command(void) {
+    clair_web_u8(11); clair_web_u32((uint32_t)clair_web.w); clair_web_u32((uint32_t)clair_web.h); clair_web_u8((unsigned)clair_web.fill);
+}
+
+static bool clair_web_SetWindowTitle(void *w, const char *t) {
+    (void)w;
+    snprintf(clair_web.title, sizeof(clair_web.title), "%s", t ? t : "");
+    size_t n = strlen(clair_web.title);
+    clair_web_u8(9); clair_web_u32((uint32_t)n); clair_web_put(clair_web.title, n);
+    return true;
+}
+
+static bool clair_web_CreateWindowAndRenderer(const char *title, int w, int h, uint64_t flags, void **win, void **ren) {
+    clair_web.w = w;
+    clair_web.h = h;
+    clair_web.fill = (flags & CLAIR_SDL_WINDOW_BORDERLESS) != 0;
+    clair_web.window = 1;
+    clair_web.quit = 0;
+    clair_web_size_command();
+    clair_web_SetWindowTitle(NULL, title);
+    *win = *ren = &clair_web;
+    return true;
+}
+
+static void clair_web_DestroyRenderer(void *r) { (void)r; }
+static void clair_web_DestroyWindow(void *w) {
+    (void)w;
+    if (clair_web.window) { clair_web.window = 0; clair_web_u8(12); }
+}
+static bool clair_web_HideWindow(void *w) {
+    (void)w;
+    if (!clair_web.window) return true;
+    clair_web.window = 0;
+    clair_web_u8(12);
+    clair_web_flush(15, 0);                       /* the page says so now, when it is waiting */
+    return true;
+}
+static bool clair_web_SetRenderDrawBlendMode(void *r, uint32_t m) { (void)r; (void)m; return true; }
+static bool clair_web_StartTextInput(void *w) { (void)w; return true; }
+
+static bool clair_web_SetRenderDrawColor(void *ren, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+    (void)ren;
+    if (r == clair_web.r && g == clair_web.g && b == clair_web.b && a == clair_web.a) return true;
+    clair_web.r = r; clair_web.g = g; clair_web.b = b; clair_web.a = a;
+    clair_web_u8(2); clair_web_u8(r); clair_web_u8(g); clair_web_u8(b); clair_web_u8(a);
+    return true;
+}
+
+static bool clair_web_RenderClear(void *r) {
+    (void)r;
+    clair_web_u8(1);
+    return true;
+}
+
+/* the keys: the code of the browser (KeyboardEvent.code), the scancode and the name of SDL */
+static const struct { const char *code, *name; int scancode; } clair_web_keys[] = {
+    { "Enter", "Return", 40 }, { "Escape", "Escape", 41 }, { "Backspace", "Backspace", 42 }, { "Tab", "Tab", 43 },
+    { "Space", "Space", 44 }, { "Minus", "-", 45 }, { "Equal", "=", 46 }, { "BracketLeft", "[", 47 },
+    { "BracketRight", "]", 48 }, { "Backslash", "\\", 49 }, { "Semicolon", ";", 51 }, { "Quote", "'", 52 },
+    { "Backquote", "`", 53 }, { "Comma", ",", 54 }, { "Period", ".", 55 }, { "Slash", "/", 56 },
+    { "CapsLock", "CapsLock", 57 }, { "PrintScreen", "PrintScreen", 70 }, { "ScrollLock", "ScrollLock", 71 },
+    { "Pause", "Pause", 72 }, { "Insert", "Insert", 73 }, { "Home", "Home", 74 }, { "PageUp", "PageUp", 75 },
+    { "Delete", "Delete", 76 }, { "End", "End", 77 }, { "PageDown", "PageDown", 78 }, { "ArrowRight", "Right", 79 },
+    { "ArrowLeft", "Left", 80 }, { "ArrowDown", "Down", 81 }, { "ArrowUp", "Up", 82 }, { "NumLock", "Numlock", 83 },
+    { "NumpadDivide", "Keypad /", 84 }, { "NumpadMultiply", "Keypad *", 85 }, { "NumpadSubtract", "Keypad -", 86 },
+    { "NumpadAdd", "Keypad +", 87 }, { "NumpadEnter", "Keypad Enter", 88 }, { "NumpadDecimal", "Keypad .", 99 },
+    { "ControlLeft", "Left Ctrl", 224 }, { "ShiftLeft", "Left Shift", 225 }, { "AltLeft", "Left Alt", 226 },
+    { "MetaLeft", "Left GUI", 227 }, { "ControlRight", "Right Ctrl", 228 }, { "ShiftRight", "Right Shift", 229 },
+    { "AltRight", "Right Alt", 230 }, { "MetaRight", "Right GUI", 231 }
+};
+
+/* KeyA..KeyZ 4..29, Digit1..Digit9 30..38, Digit0 39, F1..F12 58..69, Numpad1..9 89..97, Numpad0 98 */
+static int clair_web_scancode_of_code(const char *code) {
+    if (strncmp(code, "Key", 3) == 0 && code[3] >= 'A' && code[3] <= 'Z' && !code[4]) return 4 + code[3] - 'A';
+    if (strncmp(code, "Digit", 5) == 0 && code[5] >= '0' && code[5] <= '9' && !code[6]) return code[5] == '0' ? 39 : 29 + code[5] - '0';
+    if (strncmp(code, "Numpad", 6) == 0 && code[6] >= '0' && code[6] <= '9' && !code[7]) return code[6] == '0' ? 98 : 88 + code[6] - '0';
+    if (code[0] == 'F' && code[1] >= '1' && code[1] <= '9') {
+        int k = atoi(code + 1);
+        if (k >= 1 && k <= 12) return 57 + k;
+    }
+    for (size_t i = 0; i < sizeof(clair_web_keys) / sizeof(clair_web_keys[0]); i++)
+        if (strcmp(code, clair_web_keys[i].code) == 0) return clair_web_keys[i].scancode;
+    return 0;
+}
+
+static const char *clair_web_GetKeyName(uint32_t key) {
+    static char name[16];
+    int s = (int)key;
+    if (s >= 4 && s <= 29) { name[0] = (char)('A' + s - 4); name[1] = '\0'; return name; }
+    if (s >= 30 && s <= 39) { name[0] = s == 39 ? '0' : (char)('1' + s - 30); name[1] = '\0'; return name; }
+    if (s >= 58 && s <= 69) { snprintf(name, sizeof(name), "F%d", s - 57); return name; }
+    if (s >= 89 && s <= 98) { snprintf(name, sizeof(name), "Keypad %d", s == 98 ? 0 : s - 88); return name; }
+    for (size_t i = 0; i < sizeof(clair_web_keys) / sizeof(clair_web_keys[0]); i++)
+        if (clair_web_keys[i].scancode == s) return clair_web_keys[i].name;
+    return "";
+}
+
+static int clair_web_GetScancodeFromName(const char *name) {
+    if (!name || !name[0]) return 0;
+    for (int s = 4; s < 232; s++) {
+        const char *n = clair_web_GetKeyName((uint32_t)s);
+        if (n[0] && strcasecmp(n, name) == 0) return s;
+    }
+    return 0;
+}
+static uint32_t clair_web_GetKeyFromName(const char *name) { (void)name; return 0; }
+static int clair_web_GetScancodeFromKey(uint32_t key, uint16_t *mod) { (void)mod; return (int)key; }
+
+static bool clair_web_GetCurrentRenderOutputSize(void *r, int *w, int *h) {
+    (void)r;
+    *w = clair_web.w;
+    *h = clair_web.h;
+    return true;
+}
+
+static bool clair_web_RenderFillRects(void *r, const ClairSdlFRect *rects, int n) {
+    (void)r;
+    if (n <= 0) return true;
+    clair_web_u8(3);
+    clair_web_u32((uint32_t)n);
+    for (int i = 0; i < n; i++) { clair_web_f32(rects[i].x); clair_web_f32(rects[i].y); clair_web_f32(rects[i].w); clair_web_f32(rects[i].h); }
+    return true;
+}
+static bool clair_web_RenderFillRect(void *r, const ClairSdlFRect *rect) {
+    if (rect) return clair_web_RenderFillRects(r, rect, 1);
+    ClairSdlFRect all = { 0, 0, (float)clair_web.w, (float)clair_web.h };
+    return clair_web_RenderFillRects(r, &all, 1);
+}
+static bool clair_web_RenderRect(void *r, const ClairSdlFRect *rect) {
+    (void)r;
+    ClairSdlFRect all = { 0, 0, (float)clair_web.w, (float)clair_web.h };
+    if (!rect) rect = &all;
+    clair_web_u8(4); clair_web_f32(rect->x); clair_web_f32(rect->y); clair_web_f32(rect->w); clair_web_f32(rect->h);
+    return true;
+}
+static bool clair_web_RenderLines(void *r, const ClairSdlFPoint *p, int n) {
+    (void)r;
+    if (n < 2) return true;
+    clair_web_u8(5);
+    clair_web_u32((uint32_t)n);
+    for (int i = 0; i < n; i++) { clair_web_f32(p[i].x); clair_web_f32(p[i].y); }
+    return true;
+}
+static bool clair_web_RenderLine(void *r, float x1, float y1, float x2, float y2) {
+    ClairSdlFPoint p[2] = { { x1, y1 }, { x2, y2 } };
+    return clair_web_RenderLines(r, p, 2);
+}
+static bool clair_web_RenderPoint(void *r, float x, float y) {
+    (void)r;
+    clair_web_u8(6); clair_web_f32(x); clair_web_f32(y);
+    return true;
+}
+
+static uint8_t clair_web_byte(float v) { return (uint8_t)(v <= 0 ? 0 : v >= 1 ? 255 : v * 255.0f + 0.5f); }
+
+/* triangles: one command for the ones of the same color side by side */
+static bool clair_web_RenderGeometry(void *r, void *tex, const ClairSdlVertex *v, int nv, const int *idx, int ni) {
+    (void)r; (void)tex;
+    int nt = idx ? ni / 3 : nv / 3;
+    int t = 0;
+    while (t < nt) {
+        int i0 = idx ? idx[3 * t] : 3 * t;
+        if (i0 < 0 || i0 >= nv) return false;
+        ClairSdlFColor c = v[i0].color;
+        int u = t + 1;
+        while (u < nt) {
+            int j = idx ? idx[3 * u] : 3 * u;
+            if (j < 0 || j >= nv || memcmp(&v[j].color, &c, sizeof(c)) != 0) break;
+            u++;
+        }
+        clair_web_u8(7);
+        clair_web_u8(clair_web_byte(c.r)); clair_web_u8(clair_web_byte(c.g)); clair_web_u8(clair_web_byte(c.b)); clair_web_u8(clair_web_byte(c.a));
+        clair_web_u32((uint32_t)(u - t));
+        for (int k = 3 * t; k < 3 * u; k++) {
+            int j = idx ? idx[k] : k;
+            if (j < 0 || j >= nv) j = 0;
+            clair_web_f32(v[j].position.x);
+            clair_web_f32(v[j].position.y);
+        }
+        t = u;
+    }
+    return true;
+}
+
+/* an image file: its kind and its size, read in its first bytes */
+static const char *clair_web_image_kind(const unsigned char *d, size_t n, int *w, int *h) {
+    #define CLAIR_BE16(p) ((int)(p)[0] << 8 | (int)(p)[1])
+    #define CLAIR_LE16(p) ((int)(p)[0] | (int)(p)[1] << 8)
+    #define CLAIR_LE32(p) ((int32_t)((uint32_t)(p)[0] | (uint32_t)(p)[1] << 8 | (uint32_t)(p)[2] << 16 | (uint32_t)(p)[3] << 24))
+    if (n >= 24 && memcmp(d, "\x89PNG\r\n\x1a\n", 8) == 0) {
+        *w = (int)((uint32_t)d[16] << 24 | (uint32_t)d[17] << 16 | (uint32_t)d[18] << 8 | d[19]);
+        *h = (int)((uint32_t)d[20] << 24 | (uint32_t)d[21] << 16 | (uint32_t)d[22] << 8 | d[23]);
+        return "image/png";
+    }
+    if (n >= 10 && memcmp(d, "GIF8", 4) == 0) { *w = CLAIR_LE16(d + 6); *h = CLAIR_LE16(d + 8); return "image/gif"; }
+    if (n >= 26 && d[0] == 'B' && d[1] == 'M') {
+        *w = CLAIR_LE32(d + 18);
+        int32_t hh = CLAIR_LE32(d + 22);
+        *h = hh < 0 ? -hh : hh;
+        return "image/bmp";
+    }
+    if (n >= 30 && memcmp(d, "RIFF", 4) == 0 && memcmp(d + 8, "WEBP", 4) == 0) {
+        if (memcmp(d + 12, "VP8X", 4) == 0) { *w = 1 + (d[24] | d[25] << 8 | d[26] << 16); *h = 1 + (d[27] | d[28] << 8 | d[29] << 16); }
+        else if (memcmp(d + 12, "VP8L", 4) == 0) { uint32_t b = (uint32_t)d[21] | (uint32_t)d[22] << 8 | (uint32_t)d[23] << 16 | (uint32_t)d[24] << 24; *w = 1 + (int)(b & 0x3FFF); *h = 1 + (int)((b >> 14) & 0x3FFF); }
+        else { *w = CLAIR_LE16(d + 26) & 0x3FFF; *h = CLAIR_LE16(d + 28) & 0x3FFF; }
+        return "image/webp";
+    }
+    if (n >= 4 && d[0] == 0xFF && d[1] == 0xD8) {
+        size_t p = 2;
+        while (p + 9 < n) {
+            if (d[p] != 0xFF) { p++; continue; }
+            unsigned m = d[p + 1];
+            if (m == 0xD8 || m == 0x01 || (m >= 0xD0 && m <= 0xD7)) { p += 2; continue; }
+            if (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC) { *h = CLAIR_BE16(d + p + 5); *w = CLAIR_BE16(d + p + 7); return "image/jpeg"; }
+            p += 2 + (size_t)CLAIR_BE16(d + p + 2);
+        }
+    }
+    return NULL;
+    #undef CLAIR_BE16
+    #undef CLAIR_LE16
+    #undef CLAIR_LE32
+}
+
+/* a "surface" of the browser: an image file (format 1, its bytes) or pixels read back (format 2, RGBA) */
+static ClairSdlSurface *clair_web_LoadSurface(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) { snprintf(clair_web.err, sizeof(clair_web.err), "%s", strerror(errno)); return NULL; }
+    size_t cap = 65536, n = 0;
+    unsigned char *d = malloc(cap);
+    while (d) {
+        size_t k = fread(d + n, 1, cap - n, f);
+        n += k;
+        if (n < cap) break;
+        unsigned char *q = realloc(d, cap * 2);
+        if (!q) { free(d); d = NULL; break; }
+        d = q;
+        cap *= 2;
+    }
+    fclose(f);
+    int w = 0, h = 0;
+    const char *kind = d ? clair_web_image_kind(d, n, &w, &h) : NULL;
+    if (!kind || w <= 0 || h <= 0) {
+        free(d);
+        snprintf(clair_web.err, sizeof(clair_web.err), "not a PNG, JPEG, GIF, BMP or WebP image");
+        return NULL;
+    }
+    ClairSdlSurface *s = calloc(1, sizeof(ClairSdlSurface));
+    if (!s) { free(d); return NULL; }
+    s->format = 1;
+    s->flags = (uint32_t)n;
+    s->w = w;
+    s->h = h;
+    s->pitch = (int)(intptr_t)kind[6];             /* p, g, b, w, j: the kind, for CreateTexture */
+    s->pixels = d;
+    return s;
+}
+
+static void clair_web_DestroySurface(ClairSdlSurface *s) {
+    if (!s) return;
+    free(s->pixels);
+    free(s);
+}
+
+static void *clair_web_CreateTextureFromSurface(void *r, ClairSdlSurface *s) {
+    (void)r;
+    if (!s || s->format != 1) return NULL;
+    if (clair_web.nimg == clair_web.capimg) {
+        int cap = clair_web.capimg ? clair_web.capimg * 2 : 16;
+        ClairWebImage *q = realloc(clair_web.img, (size_t)cap * sizeof(ClairWebImage));
+        if (!q) return NULL;
+        clair_web.img = q;
+        clair_web.capimg = cap;
+    }
+    ClairWebImage *im = &clair_web.img[clair_web.nimg++];
+    im->len = s->flags;
+    im->data = malloc(im->len ? im->len : 1);
+    if (!im->data) return NULL;
+    memcpy(im->data, s->pixels, im->len);
+    char k = (char)s->pitch;
+    im->mime = k == 'p' ? "image/png" : k == 'g' ? "image/gif" : k == 'b' ? "image/bmp" : k == 'w' ? "image/webp" : "image/jpeg";
+    im->w = s->w;
+    im->h = s->h;
+    im->alive = 1;
+    clair_web_u8(10); clair_web_u32((uint32_t)clair_web.nimg); clair_web_u32((uint32_t)im->w); clair_web_u32((uint32_t)im->h);
+    return (void *)(intptr_t)clair_web.nimg;
+}
+
+/* the file stays until the end: the page may be loading it still */
+static void clair_web_DestroyTexture(void *t) {
+    int id = (int)(intptr_t)t;
+    if (id < 1 || id > clair_web.nimg) return;
+    clair_web.img[id - 1].sent = 1;
+}
+
+static bool clair_web_RenderTextureRotated(void *r, void *t, const ClairSdlFRect *src, const ClairSdlFRect *dst, double angle,
+                                           const ClairSdlFPoint *center, int flip) {
+    (void)r; (void)src; (void)center; (void)flip;
+    int id = (int)(intptr_t)t;
+    if (id < 1 || id > clair_web.nimg) return false;
+    float x = 0, y = 0, w = (float)clair_web.img[id - 1].w, h = (float)clair_web.img[id - 1].h;
+    if (dst) { x = dst->x; y = dst->y; w = dst->w; h = dst->h; }
+    clair_web_u8(8); clair_web_u32((uint32_t)id);
+    clair_web_f32(x); clair_web_f32(y); clair_web_f32(w); clair_web_f32(h); clair_web_f32((float)angle);
+    return true;
+}
+static bool clair_web_RenderTexture(void *r, void *t, const ClairSdlFRect *src, const ClairSdlFRect *dst) {
+    return clair_web_RenderTextureRotated(r, t, src, dst, 0, NULL, 0);
+}
+
+static bool clair_web_RenderPresent(void *r) {
+    (void)r;
+    clair_web_flush(15, -1);
+    return true;
+}
+
+static uint64_t clair_web_GetTicksNS(void) { return clair_web_ticks(); }
+
+/* waits, and answers the page meanwhile (its images) */
+static void clair_web_DelayNS(uint64_t ns) {
+    uint64_t end = clair_web_ticks() + ns;
+    for (;;) {
+        uint64_t now = clair_web_ticks();
+        if (now >= end) return;
+        uint64_t ms = (end - now) / 1000000ull;
+        if (clair_web.fd > 0) clair_web_poll(ms > 0 ? (int)ms : 0);
+        if (ms == 0) {
+            struct timespec t = { 0, (long)(end - now) };
+            nanosleep(&t, NULL);
+            return;
+        }
+    }
+}
+
+/* what is drawn so far (a part of it): the page draws it, then sends its pixels */
+static ClairSdlSurface *clair_web_RenderReadPixels(void *r, const ClairSdlRect *rect) {
+    (void)r;
+    int x = 0, y = 0, w = clair_web.w, h = clair_web.h;
+    if (rect) { x = rect->x; y = rect->y; w = rect->w; h = rect->h; }
+    if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > clair_web.w || y + h > clair_web.h) return NULL;
+    /* w.pixel() reads the same pixel 4 times (red, green, blue, alpha): once is enough */
+    int one = w == 1 && h == 1, again = one && clair_web.read_gen == clair_web.gen && x == clair_web.read_x && y == clair_web.read_y;
+    if (again) {
+        ClairSdlSurface *s = calloc(1, sizeof(ClairSdlSurface));
+        unsigned char *px = malloc(4);
+        if (!s || !px) { free(s); free(px); return NULL; }
+        memcpy(px, clair_web.read_px, 4);
+        s->format = 2; s->w = s->h = 1; s->pitch = 4; s->pixels = px;
+        return s;
+    }
+    clair_web_u8(13); clair_web_u32((uint32_t)x); clair_web_u32((uint32_t)y); clair_web_u32((uint32_t)w); clair_web_u32((uint32_t)h);
+    clair_web.pixels_ready = 0;
+    if (!clair_web_flush(13, -1)) return NULL;
+    while (!clair_web.pixels_ready) {
+        if (clair_web_gone()) return NULL;
+        clair_web_poll(200);
+    }
+    if (clair_web.pixels_len < (size_t)w * (size_t)h * 4) return NULL;
+    ClairSdlSurface *s = calloc(1, sizeof(ClairSdlSurface));
+    if (!s) return NULL;
+    s->format = 2;
+    s->w = w;
+    s->h = h;
+    s->pitch = w * 4;
+    s->pixels = clair_web.pixels;
+    clair_web.pixels = NULL;
+    clair_web.pixels_len = 0;
+    if (one) {
+        memcpy(clair_web.read_px, s->pixels, 4);
+        clair_web.read_x = x;
+        clair_web.read_y = y;
+        clair_web.read_gen = clair_web.gen;
+    }
+    /* the commands drawn by the page are not sent again: the frame goes on from there */
+    return s;
+}
+
+static bool clair_web_ReadSurfacePixel(ClairSdlSurface *s, int x, int y, uint8_t *r, uint8_t *g, uint8_t *b, uint8_t *a) {
+    if (!s || s->format != 2 || x < 0 || y < 0 || x >= s->w || y >= s->h) return false;
+    const unsigned char *p = (const unsigned char *)s->pixels + (size_t)y * (size_t)s->pitch + (size_t)x * 4;
+    *r = p[0]; *g = p[1]; *b = p[2]; *a = p[3];
+    return true;
+}
+
+static bool clair_web_SaveBMP(ClairSdlSurface *s, const char *path) {
+    if (!s || s->format != 2) return false;
+    FILE *f = fopen(path, "wb");
+    if (!f) return false;
+    uint32_t row = (uint32_t)((s->w * 3 + 3) & ~3), size = 54 + row * (uint32_t)s->h;
+    unsigned char hd[54] = { 'B', 'M' };
+    #define CLAIR_PUT32(o, v) do { uint32_t q_ = (uint32_t)(v); hd[o] = (unsigned char)q_; hd[o + 1] = (unsigned char)(q_ >> 8); hd[o + 2] = (unsigned char)(q_ >> 16); hd[o + 3] = (unsigned char)(q_ >> 24); } while (0)
+    CLAIR_PUT32(2, size); CLAIR_PUT32(10, 54); CLAIR_PUT32(14, 40); CLAIR_PUT32(18, s->w); CLAIR_PUT32(22, s->h);
+    hd[26] = 1; hd[28] = 24; CLAIR_PUT32(34, row * (uint32_t)s->h); CLAIR_PUT32(38, 2835); CLAIR_PUT32(42, 2835);
+    #undef CLAIR_PUT32
+    fwrite(hd, 1, 54, f);
+    unsigned char *line = calloc(1, row);
+    for (int y = s->h - 1; line && y >= 0; y--) {
+        const unsigned char *p = (const unsigned char *)s->pixels + (size_t)y * (size_t)s->pitch;
+        for (int x = 0; x < s->w; x++) { line[3 * x] = p[4 * x + 2]; line[3 * x + 1] = p[4 * x + 1]; line[3 * x + 2] = p[4 * x]; }
+        fwrite(line, 1, row, f);
+    }
+    free(line);
+    return fclose(f) == 0;
+}
+
+static uint32_t clair_web_crc(const unsigned char *p, size_t n, uint32_t c) {
+    static uint32_t table[256];
+    if (!table[1]) {
+        for (uint32_t i = 0; i < 256; i++) {
+            uint32_t v = i;
+            for (int k = 0; k < 8; k++) v = v & 1 ? 0xEDB88320u ^ (v >> 1) : v >> 1;
+            table[i] = v;
+        }
+    }
+    c = ~c;
+    for (size_t i = 0; i < n; i++) c = table[(c ^ p[i]) & 255] ^ (c >> 8);
+    return ~c;
+}
+
+static void clair_web_png_chunk(FILE *f, const char *type, const unsigned char *data, size_t n) {
+    unsigned char b[4] = { (unsigned char)(n >> 24), (unsigned char)(n >> 16), (unsigned char)(n >> 8), (unsigned char)n };
+    fwrite(b, 1, 4, f);
+    fwrite(type, 1, 4, f);
+    if (n) fwrite(data, 1, n, f);
+    uint32_t c = clair_web_crc((const unsigned char *)type, 4, 0);
+    c = clair_web_crc(data, n, c);
+    unsigned char e[4] = { (unsigned char)(c >> 24), (unsigned char)(c >> 16), (unsigned char)(c >> 8), (unsigned char)c };
+    fwrite(e, 1, 4, f);
+}
+
+/* a PNG without compression (stored blocks of deflate): what any program reads */
+static bool clair_web_SavePNG(ClairSdlSurface *s, const char *path) {
+    if (!s || s->format != 2) return false;
+    size_t row = (size_t)s->w * 4 + 1, raw_n = row * (size_t)s->h;
+    size_t blocks = raw_n / 65535 + 1, z_n = 2 + raw_n + blocks * 5 + 4;
+    unsigned char *z = malloc(z_n), *raw = malloc(raw_n ? raw_n : 1);
+    FILE *f = z && raw ? fopen(path, "wb") : NULL;
+    if (!f) { free(z); free(raw); return false; }
+    for (int y = 0; y < s->h; y++) {
+        raw[(size_t)y * row] = 0;
+        memcpy(raw + (size_t)y * row + 1, (const unsigned char *)s->pixels + (size_t)y * (size_t)s->pitch, (size_t)s->w * 4);
+    }
+    size_t o = 0;
+    z[o++] = 0x78; z[o++] = 0x01;
+    uint32_t a = 1, b2 = 0;
+    for (size_t i = 0; i < raw_n; i++) { a = (a + raw[i]) % 65521; b2 = (b2 + a) % 65521; }
+    size_t p = 0;
+    do {
+        size_t k = raw_n - p > 65535 ? 65535 : raw_n - p;
+        z[o++] = p + k >= raw_n ? 1 : 0;
+        z[o++] = (unsigned char)k; z[o++] = (unsigned char)(k >> 8);
+        z[o++] = (unsigned char)~k; z[o++] = (unsigned char)(~k >> 8);
+        memcpy(z + o, raw + p, k);
+        o += k;
+        p += k;
+    } while (p < raw_n);
+    uint32_t ad = b2 << 16 | a;
+    z[o++] = (unsigned char)(ad >> 24); z[o++] = (unsigned char)(ad >> 16); z[o++] = (unsigned char)(ad >> 8); z[o++] = (unsigned char)ad;
+    unsigned char ihdr[13] = { (unsigned char)(s->w >> 24), (unsigned char)(s->w >> 16), (unsigned char)(s->w >> 8), (unsigned char)s->w,
+                               (unsigned char)(s->h >> 24), (unsigned char)(s->h >> 16), (unsigned char)(s->h >> 8), (unsigned char)s->h,
+                               8, 6, 0, 0, 0 };
+    fwrite("\x89PNG\r\n\x1a\n", 1, 8, f);
+    clair_web_png_chunk(f, "IHDR", ihdr, 13);
+    clair_web_png_chunk(f, "IDAT", z, o);
+    clair_web_png_chunk(f, "IEND", NULL, 0);
+    free(z);
+    free(raw);
+    return fclose(f) == 0;
+}
+
+/* the events of the page, one at a time */
+static int clair_web_decode(char *s) {                 /* %XX of encodeURIComponent, in place */
+    char *o = s;
+    for (char *p = s; *p; p++) {
+        if (p[0] == '%' && isxdigit((unsigned char)p[1]) && isxdigit((unsigned char)p[2])) {
+            char hx[3] = { p[1], p[2], '\0' };
+            *o++ = (char)strtol(hx, NULL, 16);
+            p += 2;
+        } else *o++ = *p;
+    }
+    *o = '\0';
+    return (int)(o - s);
+}
+
+static bool clair_web_PollEvent(ClairSdlEvent *e) {
+    if (clair_web.fd > 0) clair_web_poll(0);
+    memset(e, 0, sizeof(*e));
+    if (clair_web_gone() && clair_web.window) {
+        clair_web.quit = 0;
+        clair_web.window = 0;
+        e->type = CLAIR_SDL_EVENT_QUIT;
+        return true;
+    }
+    while (clair_web.ev_pos < clair_web.ev_len) {
+        char *line = clair_web.ev + clair_web.ev_pos;
+        char *nl = memchr(line, '\n', clair_web.ev_len - clair_web.ev_pos);
+        size_t n = nl ? (size_t)(nl - line) : clair_web.ev_len - clair_web.ev_pos;
+        clair_web.ev_pos += n + 1;
+        if (n == 0) continue;
+        char item[200];
+        if (n >= sizeof(item)) n = sizeof(item) - 1;
+        memcpy(item, line, n);
+        item[n] = '\0';
+        char kind = item[0];
+        double x = 0, y = 0;
+        int b = 1;
+        switch (kind) {
+            case 'd': case 'u':
+                sscanf(item + 1, "%lf %lf %d", &x, &y, &b);
+                e->type = kind == 'd' ? CLAIR_SDL_EVENT_MOUSE_BUTTON_DOWN : CLAIR_SDL_EVENT_MOUSE_BUTTON_UP;
+                e->button.button = (uint8_t)b;
+                e->button.down = kind == 'd';
+                e->button.clicks = 1;
+                e->button.x = (float)x;
+                e->button.y = (float)y;
+                return true;
+            case 'm':
+                sscanf(item + 1, "%lf %lf", &x, &y);
+                e->type = CLAIR_SDL_EVENT_MOUSE_MOTION;
+                e->motion.x = (float)x;
+                e->motion.y = (float)y;
+                return true;
+            case 'w':
+                sscanf(item + 1, "%lf", &y);
+                e->type = CLAIR_SDL_EVENT_MOUSE_WHEEL;
+                e->wheel.y = (float)y;
+                return true;
+            case 'k': case 'K': {
+                int s = clair_web_scancode_of_code(item + 2);
+                if (s <= 0) continue;
+                e->type = kind == 'k' ? CLAIR_SDL_EVENT_KEY_DOWN : CLAIR_SDL_EVENT_KEY_UP;
+                e->key.scancode = (uint32_t)s;
+                e->key.key = (uint32_t)s;
+                e->key.down = kind == 'k';
+                return true;
+            }
+            case 't':
+                snprintf(clair_web.text, sizeof(clair_web.text), "%s", item + 2);
+                clair_web_decode(clair_web.text);
+                e->type = CLAIR_SDL_EVENT_TEXT_INPUT;
+                e->text.text = clair_web.text;
+                return true;
+            case 'r':
+                sscanf(item + 1, "%lf %lf", &x, &y);
+                clair_web.vw = x;
+                clair_web.vh = y;
+                if (!clair_web.fill) continue;
+                clair_web.w = (int)x;
+                clair_web.h = (int)y;
+                e->type = CLAIR_SDL_EVENT_WINDOW_RESIZED;
+                e->window.data1 = (int32_t)x;
+                e->window.data2 = (int32_t)y;
+                return true;
+            case 'q':
+                e->type = CLAIR_SDL_EVENT_WINDOW_CLOSE_REQUESTED;
+                return true;
+            default:
+                continue;
+        }
+    }
+    clair_web.ev_len = clair_web.ev_pos = 0;
+    return false;
+}
+
+/* V0.82: w.field(): a grid of values (0 to 1: how much of the color), drawn at once */
+static void clair_web_field(const double *v, int nx, int ny, float x, float y, float w, float h) {
+    clair_web_u8(17);
+    clair_web_u8(clair_gui.cr); clair_web_u8(clair_gui.cg); clair_web_u8(clair_gui.cb); clair_web_u8(clair_gui.ca);
+    clair_web_u32((uint32_t)nx); clair_web_u32((uint32_t)ny);
+    clair_web_f32(x); clair_web_f32(y); clair_web_f32(w); clair_web_f32(h);
+    size_t n = (size_t)nx * (size_t)ny;
+    clair_web_grow(&clair_web.cmd, &clair_web.cmd_cap, clair_web.cmd_len + n);
+    unsigned char *o = clair_web.cmd + clair_web.cmd_len;
+    for (size_t i = 0; i < n; i++) {
+        double a = v[i];
+        o[i] = (unsigned char)(a > 0 ? (a < 1 ? a * 255.0 + 0.5 : 255) : 0);
+    }
+    clair_web.cmd_len += n;
+}
+
+/* the browser takes the place of SDL3 */
+static bool clair_web_install(void) {
+    memset(&clair_sdl, 0, sizeof(clair_sdl));
+    clair_web.on = 1;
+    clair_sdl.lib = &clair_web;
+#define CLAIR_WEB_FN(field) *(void **)&clair_sdl.field = (void *)clair_web_##field
+    CLAIR_WEB_FN(Init); CLAIR_WEB_FN(Quit); CLAIR_WEB_FN(GetError); CLAIR_WEB_FN(GetPrimaryDisplay);
+    CLAIR_WEB_FN(GetDisplayBounds); CLAIR_WEB_FN(CreateWindowAndRenderer); CLAIR_WEB_FN(DestroyRenderer);
+    CLAIR_WEB_FN(DestroyWindow); CLAIR_WEB_FN(SetRenderDrawBlendMode); CLAIR_WEB_FN(StartTextInput);
+    CLAIR_WEB_FN(SetRenderDrawColor); CLAIR_WEB_FN(RenderClear); CLAIR_WEB_FN(PollEvent); CLAIR_WEB_FN(GetKeyName);
+    CLAIR_WEB_FN(GetScancodeFromName); CLAIR_WEB_FN(GetKeyFromName); CLAIR_WEB_FN(GetScancodeFromKey);
+    CLAIR_WEB_FN(GetCurrentRenderOutputSize); CLAIR_WEB_FN(RenderFillRect); CLAIR_WEB_FN(RenderFillRects);
+    CLAIR_WEB_FN(RenderRect); CLAIR_WEB_FN(RenderLine); CLAIR_WEB_FN(RenderLines); CLAIR_WEB_FN(RenderPoint);
+    CLAIR_WEB_FN(RenderGeometry); CLAIR_WEB_FN(LoadSurface); CLAIR_WEB_FN(CreateTextureFromSurface);
+    CLAIR_WEB_FN(DestroySurface); CLAIR_WEB_FN(DestroyTexture); CLAIR_WEB_FN(RenderTexture);
+    CLAIR_WEB_FN(RenderTextureRotated); CLAIR_WEB_FN(RenderPresent); CLAIR_WEB_FN(GetTicksNS); CLAIR_WEB_FN(DelayNS);
+    CLAIR_WEB_FN(SetWindowTitle); CLAIR_WEB_FN(HideWindow); CLAIR_WEB_FN(RenderReadPixels); CLAIR_WEB_FN(SaveBMP);
+    CLAIR_WEB_FN(SavePNG); CLAIR_WEB_FN(ReadSurfacePixel);
+#undef CLAIR_WEB_FN
+    *(void **)&clair_sdl.LoadBMP = (void *)clair_web_LoadSurface;
+    return true;
 }
 
 static void clair_gui_need(void) {
@@ -319,10 +1467,25 @@ static int64_t clair_gui_open(const char *title, int64_t w, int64_t h) {
     if (w < 0 || h < 0 || w > 16384 || h > 16384) clair_gui_fail("gui.open(): the size is 1 to 16384 pixels (0, 0: the whole screen)", NULL);
     if (!clair_sdl_load())
         clair_gui_fail("gui needs SDL3 (libSDL3.so.0 not found).\n"
-                       "In Termux: pkg install x11-repo && pkg install sdl3 termux-x11-nightly, and the app Termux:X11", NULL);
+                       "In Termux: pkg install x11-repo && pkg install sdl3 termux-x11-nightly, and the app Termux:X11;\n"
+                       "or the window in the browser: CLAIR_GUI=navigateur", NULL);
     if (!clair_gui.inited) {
-        clair_gui_termux_x11();
-        if (!clair_sdl.Init(CLAIR_SDL_INIT_VIDEO)) {
+        bool ok;
+        if (clair_web.on) ok = clair_sdl.Init(CLAIR_SDL_INIT_VIDEO);
+        else {
+            clair_gui_termux_x11();
+            ok = clair_sdl.Init(CLAIR_SDL_INIT_VIDEO);
+            if (!ok && clair_gui_where() < 0) {          /* V0.82: SDL3 without a screen: the browser */
+                dlclose(clair_sdl.lib);
+                clair_web_install();
+                ok = clair_sdl.Init(CLAIR_SDL_INIT_VIDEO);
+            }
+        }
+        if (!ok && clair_web.on) {
+            fprintf(stderr, "Clair runtime error: gui: cannot show the window in the browser (%s).\n", clair_sdl.GetError());
+            exit(EXIT_FAILURE);
+        }
+        if (!ok) {
             fprintf(stderr, "Clair runtime error: gui: no screen to open a window on (%s).\n"
                             "In Termux: pkg install x11-repo && pkg install termux-x11-nightly, and the app Termux:X11\n"
                             "(https://github.com/termux/termux-x11/releases).\n", clair_sdl.GetError());
@@ -383,8 +1546,10 @@ static void clair_gui_mouse_event(bool down, int button, float x, float y) {
     clair_gui.mx = x;
     clair_gui.my = y;
     if (button >= 1 && button <= 5) {
-        if (down) clair_gui.mouse_now |= 1u << (button - 1);
-        else clair_gui.mouse_now &= ~(1u << (button - 1));
+        uint32_t m = 1u << (button - 1);
+        if (down) clair_gui.mouse_now |= m;
+        else if ((clair_gui.mouse_now & m) && !(clair_gui.mouse_before & m)) clair_gui.mouse_later |= m;   /* a quick tap */
+        else clair_gui.mouse_now &= ~m;
     }
 }
 
@@ -441,6 +1606,8 @@ static bool clair_gui_frame(void) {
     clair_gui.wheel = 0;
     memcpy(clair_gui.keys_before, clair_gui.keys_now, sizeof(clair_gui.keys_now));
     clair_gui.mouse_before = clair_gui.mouse_now;
+    clair_gui.mouse_now &= ~clair_gui.mouse_later;   /* V0.82.1: a tap pressed and let go in one frame: let go now */
+    clair_gui.mouse_later = 0;
     ClairSdlEvent ev;
     while (clair_sdl.PollEvent(&ev)) {
         ClairGuiEvent *e = NULL;
@@ -659,6 +1826,36 @@ static int64_t clair_gui_polygon(ClairList xs, ClairList ys, int64_t mode) {
     else clair_gui_path(fx, fy, n, mode == 0);
     free(fx);
     free(fy);
+    return 0;
+}
+
+/*
+ * V0.82: w.field(values, nx, ny, x, y, w, h, c): a grid of nx * ny values, row by row, drawn in the
+ * rectangle x, y, w, h; each value (0 to 1) says how much of the color c covers its cell: the
+ * pheromones of ants, the heat of a plate.  In the browser: one picture, smoothed; with SDL3: a
+ * rectangle for each cell that is not empty.
+ */
+static int64_t clair_gui_field(ClairList values, int64_t nx, int64_t ny, double x, double y, double w, double h) {
+    clair_gui_need();
+    if (nx < 1 || ny < 1 || nx > 4096 || ny > 4096) clair_gui_fail("gui: w.field() needs 1 to 4096 cells across and down", NULL);
+    if (!values || values->len != (size_t)(nx * ny)) clair_gui_fail("gui: w.field() needs nx * ny values, row after row", NULL);
+    const double *v = (const double *)values->data;
+    if (clair_web.on) {
+        clair_web_field(v, (int)nx, (int)ny, (float)x, (float)y, (float)w, (float)h);
+        return 0;
+    }
+    uint8_t r = clair_gui.cr, g = clair_gui.cg, b = clair_gui.cb, a = clair_gui.ca;
+    float cw = (float)(w / (double)nx), ch = (float)(h / (double)ny);
+    for (int64_t j = 0; j < ny; j++) {
+        for (int64_t i = 0; i < nx; i++) {
+            double t = v[j * nx + i];
+            if (!(t > 0.002)) continue;
+            clair_sdl.SetRenderDrawColor(clair_gui.renderer, r, g, b, (uint8_t)(a * (t < 1 ? t : 1) + 0.5));
+            ClairSdlFRect cell = { (float)x + (float)i * cw, (float)y + (float)j * ch, cw, ch };
+            clair_sdl.RenderFillRect(clair_gui.renderer, &cell);
+        }
+    }
+    clair_sdl.SetRenderDrawColor(clair_gui.renderer, r, g, b, a);
     return 0;
 }
 

@@ -21,7 +21,8 @@
 
   // ---- les couleurs du code ----
   const MOTS = new Set(["def", "let", "return", "if", "else", "while", "for", "in", "Class", "import", "from", "as",
-    "and", "or", "not", "true", "false", "break", "continue", "print", "absolue", "range", "test", "assert", "assert_equal"]);
+    "and", "or", "not", "true", "false", "break", "continue", "print", "absolue", "range", "test", "assert", "assert_equal",
+    "try", "except", "finally", "raise", "is", "None", "elif"]);
   const TYPES = new Set(["int", "float", "string", "bool", "list", "dict", "measure", "bigint", "bigfloat", "certfloat",
     "u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "float32", "matrix", "ptr", "uint1024",
     "Request", "Response", "RunResult", "Process", "Window", "Color", "Event", "Image", "Simulation"]);
@@ -33,11 +34,37 @@
     while (i < n) {
       const c = ligne[i];
       if (c === "/" && ligne[i + 1] === "/") { out += '<span class="c">' + esc(ligne.slice(i)) + "</span>"; break; }
-      if (c === '"') {
-        let j = i + 1;
-        while (j < n && ligne[j] !== '"') j += ligne[j] === "\\" ? 2 : 1;
+      // V0.81 : 'texte', et f"... {expression} ..." dont les expressions sont coloriees comme le code
+      const fs = (c === "f" || c === "F") && (ligne[i + 1] === '"' || ligne[i + 1] === "'");
+      if (c === '"' || c === "'" || fs) {
+        const q = fs ? ligne[i + 1] : c;
+        let j = i + (fs ? 2 : 1), texte = i, html = "";
+        while (j < n && ligne[j] !== q) {
+          if (ligne[j] === "\\") { j += 2; continue; }
+          if (fs && ligne[j] === "{" && ligne[j + 1] === "{") { j += 2; continue; }
+          if (fs && ligne[j] === "{") {
+            let k = j + 1, prof = 0;
+            while (k < n) {
+              const d = ligne[k];
+              if (d === '"' || d === "'") {
+                k++;
+                while (k < n && ligne[k] !== d) k += ligne[k] === "\\" ? 2 : 1;
+                k++;
+                continue;
+              }
+              if (d === "{" || d === "(" || d === "[") prof++;
+              else if (d === ")" || d === "]") prof--;
+              else if (d === "}") { if (prof === 0) break; prof--; }
+              k++;
+            }
+            html += '<span class="s">' + esc(ligne.slice(texte, j + 1)) + "</span>" + colorier(ligne.slice(j + 1, k));
+            texte = j = k;
+            continue;
+          }
+          j++;
+        }
         j = Math.min(j + 1, n);
-        out += '<span class="s">' + esc(ligne.slice(i, j)) + "</span>";
+        out += html + '<span class="s">' + esc(ligne.slice(texte, j)) + "</span>";
         i = j;
         continue;
       }
@@ -681,7 +708,7 @@
 
   // ---- lancer ----
   // V0.61 : plot.show() ecrit une ligne ESC[clair:plot NOM] : la figure prend sa place dans la console
-  const MARQUE = /\x1b\[clair:(plot|anim|image) ([^\]\n]*)\]\n?/;
+  const MARQUE = /\x1b\[clair:(plot|anim|image|gui) ([^\]\n]*)\]\n?/;
   // V0.71.2 : la console montre les 5 000 dernieres lignes. Avant, chaque ligne etait un element de la page :
   // 100 000 lignes prenaient 17 s et alourdissaient tout. Copier garde toute la sortie.
   const LIGNES_MAX = 5000;
@@ -760,7 +787,49 @@
     return document.importNode(svg, true);
   }
 
+  // V0.82.1 : un programme gui lance par le Studio ecrit ESC[clair:gui adresse] : sa fenetre s'ouvre
+  // par-dessus l'editeur (dans Chrome comme dans l'appli). La fermer ferme la fenetre du programme.
+  const ADRESSE_GUI = /^http:\/\/127\.0\.0\.1:\d{1,5}\/[0-9a-f]{8,64}\/$/;
+  function ouvrirFenetreGui(adresse) {
+    if (!ADRESSE_GUI.test(adresse)) return;
+    const cadre = $("gui-cadre");
+    $("gui-info").textContent = fichierLance ? "— " + fichierLance : "";
+    $("fenetre-gui").hidden = false;
+    if (cadre.src !== adresse) cadre.src = adresse;
+    cadre.focus();
+  }
+  function fermerFenetreGui() {
+    $("fenetre-gui").hidden = true;
+    $("gui-cadre").src = "about:blank";             // la page s'en va : le programme le sait (w.running())
+  }
+  $("b-fermer-gui").addEventListener("click", fermerFenetreGui);
+  // V0.82.2 : un programme gui lance dans Termux envoie sa fenetre au Studio : elle s'ouvre ici
+  setInterval(async () => {
+    if (document.hidden) return;
+    try {
+      const reponse = await fetch("/api/fenetre");     // pas api() : un refus ne doit rien afficher ici
+      if (!reponse.ok) return;
+      const r = await reponse.json();
+      if (r.adresse) {
+        ouvrirFenetreGui(r.adresse);
+        $("gui-info").textContent = "— lancé dans Termux";
+      }
+    } catch (e) { /* le Studio redemarre */ }
+  }, 1000);
+  $("gui-cadre").addEventListener("load", () => { if (!$("fenetre-gui").hidden) $("gui-cadre").focus(); });
+
   function ajouterFigure(sorte, nom, cible) {
+    if (sorte === "gui") {
+      const ligne = document.createElement("div");
+      ligne.className = "figure ligne-gui";
+      const b = document.createElement("button");
+      b.textContent = "Fenêtre du programme";
+      b.addEventListener("click", () => ouvrirFenetreGui(nom));
+      ligne.appendChild(b);
+      cible.appendChild(ligne);
+      ouvrirFenetreGui(nom);
+      return;
+    }
     const boite = document.createElement("div");
     boite.className = "figure";
     cible.appendChild(boite);
@@ -1023,6 +1092,7 @@
     if (r.fini) {
       const duree = ((performance.now() - debut) / 1000).toFixed(2);
       enCours = null;
+      if (!$("fenetre-gui").hidden) setTimeout(fermerFenetreGui, 1500);   // V0.82.1 : le programme est fini
       if (enTests) afficherTests(texteTests, r.code, duree);
       else etat((r.code === 0 ? "Terminé" : r.code >= 128 ? "Arrêté" : "Terminé avec le code " + r.code) + " en " + duree + " s");
       enTests = false;
@@ -1150,6 +1220,7 @@
     ["input", "question", "string", "une ligne tapée au clavier"],
     ["input_int", "", "int", "un entier tapé au clavier"],
     ["format", "x, \".2f\"", "string", "un nombre écrit avec 2 chiffres après la virgule"],
+    ["repr", "x", "string", "x comme Python l'écrit : 'texte' avec ses guillemets"],
     ["read_text", "chemin", "string", "tout le texte d'un fichier"],
     ["read_lines", "chemin", "list[string]", "les lignes d'un fichier"],
     ["write_file", "chemin, texte", "int", "écrit un fichier"],
@@ -1177,7 +1248,7 @@
     ["assert_equal", "valeur, attendu", "", "dans un test : rate si les deux sont différents"],
   ].map(([nom, p, ret, doc]) => ({ nom, params: p ? p.split(", ") : [], ret, doc, sorte: "f" }));
   const MOTS_CLES = ["def", "let", "return", "if", "else", "while", "for", "in", "Class", "import", "and", "or", "not",
-    "true", "false", "break", "continue", "test"];
+    "true", "false", "break", "continue", "test", "try", "except", "finally", "raise", "None", "elif"];
   const TYPES_BASE = ["int", "float", "string", "bool", "list[int]", "list[float]", "list[string]", "dict[string, int]",
     "dict[string, string]", "float32", "u8", "u16", "u32", "u64", "i8", "i16", "i32", "measure", "bigint", "bigfloat"];
   const MATH = ["sqrt", "exp", "exp2", "expm1", "log", "log10", "log2", "log1p", "sin", "cos", "tan", "asin", "acos", "atan",
@@ -1186,7 +1257,7 @@
   // V0.71.5 : les modules de Clair, proposes apres import et from (puis les fichiers .cl du dossier)
   const MODULES_CLAIR = [["math", "sqrt, sin, pi…"], ["phys", "constantes physiques"], ["astro", "constantes du ciel"],
     ["os", "fichiers, programmes"], ["web", "site web"], ["plot", "graphiques"], ["gui", "fenêtre, dessin"],
-    ["nbody", "gravité, N corps"]];
+    ["nbody", "gravité, N corps"], ["pdf", "lire un PDF"]];
   // leurs constantes (dans le compilateur, src/modules.c) : nom et unite
   const PHYS = [["c", "m/s"], ["h", "J*s"], ["hbar", "J*s"], ["e", "C"], ["N_A", "1/mol"], ["k_B", "J/K"], ["R", "J/(mol*K)"],
     ["F", "C/mol"], ["sigma", "W/(m^2*K^4)"], ["b_wien", "m*K"], ["g0", "m/s^2"], ["atm", "Pa"], ["eV", "J"],
@@ -1275,7 +1346,7 @@
     return m ? m.analyse : null;
   }
   async function chargerModule(nom) {
-    const integre = ["os", "web", "plot", "gui", "nbody"].includes(nom);
+    const integre = ["os", "web", "plot", "gui", "nbody", "pdf"].includes(nom);
     const m = modules.get(nom) || { analyse: null };
     m.enCours = true;
     m.quand = performance.now();
@@ -1322,7 +1393,7 @@
     let m;
     if (/^-?\d+$/.test(expr)) return "int";
     if (/^-?\d*\.\d+/.test(expr)) return "float";
-    if (/^"/.test(expr)) return "string";
+    if (/^f?["']/.test(expr)) return "string";
     if (/^(true|false)$/.test(expr)) return "bool";
     if ((m = /^([A-Za-z_]\w*)\.([A-Za-z_]\w*)\s*\(/.exec(expr))) {
       const mod = a.imports.get(m[1]);

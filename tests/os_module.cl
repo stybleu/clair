@@ -35,6 +35,13 @@ def main() -> int {
     let t0: float = os.clock()
     os.sleep(0.05)
     print(os.clock() - t0 >= 0.05)
+    // V0.79 : os.strftime, comme time.strftime de Python
+    os.set_env("TZ", "UTC")
+    print(os.strftime("%Y-%m-%d %H:%M:%S", 31536000.0))
+    os.set_env("TZ", "CET-1")
+    print(os.strftime("%d/%m/%Y %Hh%M, jour %j", t=1765190000.0))
+    print(len(os.strftime("%Y-%m-%d")) == 10)
+    print("[" + os.strftime("") + "]")
     let p: Process = os.start(["sh", "-c", "for i in 1 2 3; do echo $i; sleep 0.1; done"])
     let lu: string = ""
     while p.running() {

@@ -153,6 +153,12 @@ button:active { filter: brightness(0.9); }
 
 .fenetre { position: fixed; inset: 8px; background: var(--fond); border: 1px solid var(--bord); border-radius: 12px;
            display: flex; flex-direction: column; overflow: hidden; }
+/* V0.82.1 : la fenetre d'un programme gui prend tout l'ecran ; son contenu vient du programme */
+.fenetre-gui { inset: 0; border: 0; border-radius: 0; z-index: 30; background: #000; }
+.fenetre-gui .console-tete { flex: none; }
+.fenetre-gui iframe { flex: 1; width: 100%; border: 0; background: #000; }
+.ligne-gui { margin: 4px 0; white-space: normal; }
+.ligne-gui button { min-height: 30px; padding: 0 12px; }
 
 
 /* V0.65 : explorateur de dossiers Android */

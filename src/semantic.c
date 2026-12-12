@@ -2,10 +2,13 @@
 extern void clair_v19_set_plus_column(size_t);
 #include "diagnostics.h"
 #include "text_methods.h"
+#include <ctype.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#define CLAIR_FMT_PARSE_ONLY   /* V0.81: the format mini-language of Python, checked here (src/clair_fmt_rt.c) */
+#include "clair_fmt_rt.c"
 
 /*
  * V0.49: every message says where: " (line 12)", or " (orbite.cl, line 12)"
@@ -75,6 +78,7 @@ typedef struct {
     int absolue;                 /* > 0 inside an absolue block or an absolue def */
     AstNode *absolue_block;      /* the outermost absolue block being checked */
     const char *alloc_type;      /* let p: ptr[float32] = alloc(n): the type alloc() gives */
+    int except_depth;            /* V0.80: > 0 inside an except { }: raise alone is allowed there */
 } Semantic;
 
 typedef struct InferEntry { AstNode *fn; char *type; int done; } InferEntry;
@@ -1076,12 +1080,132 @@ static int format_spec_ok(const char *spec, const char *t, const char **why) {
 }
 
 /*
+ * V0.81: f"{x}", f"{x:.2f}", f"{x!r}" (parsed into @fstring by the parser): each value is a text, a
+ * number, a bool, a bigint, a bigfloat, a measure or a json value; a list, a dictionary or a tuple is
+ * written through json, as Python writes it ([1, 2], {'a': 1}, (1, 'a')).  A format written in the
+ * program is checked here; one computed while the program runs is checked then.
+ */
+static const char *check_fstring(Semantic *s, AstNode *n);
+
+static int fstring_piece_ok(Semantic *s, AstNode *piece) {
+    if (piece->kind == AST_STRING) return set_type(piece, "string");
+    if (piece->kind != AST_CALL || piece->child_count < 1) return 0;
+    AstNode *x = piece->children[0];
+    const char *t = expr_type(s, x);
+    if (!t) return 0;
+    char message[400];
+    if (is_list_type(t) || is_dict_type(t) || is_tuple_type(t)) {
+        if (!js_from_ok(t, 0)) {
+            snprintf(message, sizeof(message), "an f-string cannot write %s: write its parts, e.g. {xs[0]}", shown_type(t));
+            error_type(s, message);
+            return 0;
+        }
+        if (is_tuple_type(t)) {                        /* (1, 'a') and not [1, 'a'] */
+            char *renamed = malloc(strlen(piece->text) + 3);
+            if (!renamed) return 0;
+            strcpy(renamed, piece->text);
+            strcat(renamed, "_t");
+            free(piece->text);
+            piece->text = renamed;
+        }
+        if (!js_wrap(x, "@js_of", "json")) return 0;
+        t = "json";
+    }
+    char kind = strcmp(t, "string") == 0 ? 's' : strcmp(t, "bool") == 0 ? 'i' : is_float_type(t) ? 'f' :
+                machine_bits(t) ? 'i' : strcmp(t, "bigint") == 0 ? 'B' : strcmp(t, "bigfloat") == 0 ? 'F' :
+                is_measure(t) ? 'm' : is_json(t) ? 'j' : 0;
+    if (!kind) {
+        if (find_class(s, t)) snprintf(message, sizeof(message), "an f-string cannot write an object %s: write its fields, "
+                                       "e.g. {p.nom}", t);
+        else snprintf(message, sizeof(message), "an f-string cannot write %s%s", shown_type(t),
+                      is_big(t) ? " (bigint(x) can be written)" : "");
+        error_type(s, message);
+        return 0;
+    }
+    if (piece->child_count < 2) return 1;
+    AstNode *spec = piece->children[1];
+    const char *st = expr_type(s, spec);
+    if (!st) return 0;
+    if (strcmp(st, "string") != 0) {
+        error_type(s, "the format after : in an f-string is a text, e.g. f\"{x:.2f}\" or f\"{x:{largeur}}\"");
+        return 0;
+    }
+    if (spec->kind != AST_STRING) {
+        if (kind == 'm') {
+            error_type(s, "the format of a measure is written in the program, e.g. f\"{g:.3f}\"");
+            return 0;
+        }
+        return 1;
+    }
+    if (!spec->text[0]) {                              /* f"{x:}" is f"{x}" */
+        ast_free(spec);
+        piece->child_count = 1;
+        return 1;
+    }
+    const char *why = NULL;
+    int text = strncmp(piece->text, "@fval", 5) != 0;  /* !r and !s: the format is the one of a text */
+    if (kind == 'm' && !text) {
+        if (!format_spec_ok(spec->text, "float", &why)) {
+            snprintf(message, sizeof(message), "format \"%s\" of a measure: %s", spec->text, why);
+            error_type(s, message);
+            return 0;
+        }
+        return 1;
+    }
+    ClairFmtSpec f;
+    if (clair_fmt_parse(spec->text, &f, &why) && !(kind == 'j' && !text))
+        why = clair_fmt_check(&f, text ? 's' : kind);
+    if (why) {
+        snprintf(message, sizeof(message), "format \"%s\": %s", spec->text, why);
+        error_type(s, message);
+        return 0;
+    }
+    return 1;
+}
+
+static const char *check_fstring(Semantic *s, AstNode *n) {
+    for (size_t i = 0; i < n->child_count; i++) {
+        if (!fstring_piece_ok(s, n->children[i])) {
+            s->had_error = 1;
+            return NULL;
+        }
+    }
+    return set_type(n, "string") ? n->type_name : NULL;
+}
+
+/* str(xs), repr(x), format(x, spec): an f-string of one value, f"{x}", f"{x!r}", f"{x:{spec}}" */
+static const char *to_fstring(Semantic *s, AstNode *n, const char *piece_name, size_t count) {
+    AstNode *piece = ast_new(AST_CALL, piece_name, strlen(piece_name));
+    if (!piece) return NULL;
+    piece->line = n->line;
+    piece->file = n->file;
+    for (size_t i = 0; i < count; i++) {
+        if (!ast_add_child(piece, n->children[i])) return NULL;
+    }
+    n->child_count = 0;
+    free(n->text);
+    n->text = malloc(9);
+    if (!n->text) return NULL;
+    strcpy(n->text, "@fstring");
+    if (!ast_add_child(n, piece)) return NULL;
+    return check_fstring(s, n);
+}
+
+/*
  * str(x) -> string, like Python (int, float, float32, u8 .. u64, bool, string, bigint, bigfloat)
  * format(x, "spec") -> string, spec written in the program: format(e, ".9f"), format(n, "5d")
  * 1 when n is one of them (renamed @str, @format), 0 otherwise, -1 on error.
  */
 static int check_format_call(Semantic *s, AstNode *n) {
     int is_str = strcmp(n->text, "str") == 0, is_format = strcmp(n->text, "format") == 0;
+    if (strcmp(n->text, "repr") == 0) {                                  /* V0.81: repr(x), as f"{x!r}" */
+        if (n->child_count != 1) {
+            report("semantic error: repr() expects 1 argument, got %zu\n", n->child_count);
+            s->had_error = 1;
+            return -1;
+        }
+        return to_fstring(s, n, "@frepr", 1) ? 1 : -1;
+    }
     if (!is_str && !is_format) return 0;
     size_t want = is_str ? 1 : 2;
     if (n->child_count != want) {
@@ -1094,6 +1218,17 @@ static int check_format_call(Semantic *s, AstNode *n) {
     int number = is_numeric(t) || is_measure(t);                          /* V0.53: str(m), format(m, ".3f") */
     int text = strcmp(t, "string") == 0 || strcmp(t, "bool") == 0 ||
                strcmp(t, "bigint") == 0 || strcmp(t, "bigfloat") == 0;
+    /* V0.81: str(xs) of a list, a dictionary, a tuple ([1, 2]) */
+    if (is_str && !number && !text && (is_list_type(t) || is_dict_type(t) || is_tuple_type(t)))
+        return to_fstring(s, n, "@fval", 1) ? 1 : -1;
+    /* V0.81: format(x, spec) is f"{x:{spec}}": all the format of Python, a text, a spec computed */
+    if (is_format) {
+        const AstNode *spec = n->children[1];
+        const char *why = NULL;
+        int old = number && spec->kind == AST_STRING && spec->text && !is_big(t) &&
+                  format_spec_ok(spec->text, is_measure(t) ? "float" : t, &why);
+        if (!old && !(is_measure(t) && spec->kind == AST_STRING)) return to_fstring(s, n, "@fval", 2) ? 1 : -1;
+    }
     if (!number && !(is_str && text)) {
         report("semantic error: %s() cannot write %s\n", n->text, t);
         s->had_error = 1;
@@ -1301,6 +1436,7 @@ static int check_module_call(Semantic *s, AstNode *n) {
         { "__os_set_env", 2, { "string", "string" }, "bool" },
         { "__os_time", 1, { "int" }, "float" },
         { "__os_sleep", 1, { "float" }, "int" },
+        { "__os_strftime", 2, { "string", "float" }, "string" },        /* V0.79 */
         { "__os_exit", 1, { "int" }, "int" },
         { "__os_listdir", 1, { "string" }, "list[string]" },
         { "__os_stat", 2, { "string", "int" }, "int" },
@@ -1353,6 +1489,7 @@ static int check_module_call(Semantic *s, AstNode *n) {
         { "__gui_circle", 4, { "float", "float", "float", "bool" }, "int" },
         { "__gui_triangle", 6, { "float", "float", "float", "float", "float", "float" }, "int" },
         { "__gui_polygon", 3, { "list[float]", "list[float]", "int" }, "int" },
+        { "__gui_field", 7, { "list[float]", "int", "int", "float", "float", "float", "float" }, "int" },      /* V0.82 */
         { "__gui_text", 4, { "string", "float", "float", "float" }, "int" },
         { "__gui_text_width", 2, { "string", "float" }, "float" },
         { "__gui_image_load", 1, { "string" }, "int" },
@@ -1401,6 +1538,8 @@ static int check_module_call(Semantic *s, AstNode *n) {
         { "__rq_json", 2, { "string", "int" }, "json" },
         { "__rq_check", 4, { "int", "string", "string", "int" }, "int" },
         { "__rq_send", 10, { "string", "string", "json", "json", "json", "json", "float", "json", "bool", "int" }, "json" },
+        { "__pdf_pages", 1, { "string" }, "list[string]" },                                         /* V0.79.1 */
+        { "__pdf_error", 0, { NULL }, "string" },
         { NULL, 0, { NULL }, NULL }
     };
     if (!n->file) return 0;
@@ -1411,7 +1550,8 @@ static int check_module_call(Semantic *s, AstNode *n) {
     int nbody = strcmp(n->file, "nbody.cl") == 0 && strncmp(n->text, "__nbody_", 8) == 0;    /* V0.66 */
     int json = strcmp(n->file, "json.cl") == 0 && strncmp(n->text, "__json_", 7) == 0;       /* V0.77 */
     int rq = strcmp(n->file, "requests.cl") == 0 && strncmp(n->text, "__rq_", 5) == 0;
-    if (!web && !os && !plot && !gui && !nbody && !json && !rq) return 0;
+    int pdf = strcmp(n->file, "pdf.cl") == 0 && strncmp(n->text, "__pdf_", 6) == 0;        /* V0.79.1 */
+    if (!web && !os && !plot && !gui && !nbody && !json && !rq && !pdf) return 0;
     size_t c = 0;
     while (calls[c].name && strcmp(n->text, calls[c].name) != 0) c++;
     if (!calls[c].name) return 0;
@@ -2141,6 +2281,87 @@ static int to_builtin(AstNode *n, const char *name, AstNode *const *children, si
     n->text = text;
     n->kind = AST_CALL;
     return set_type(n, type);
+}
+
+/*
+ * V0.84: xs.pop(), xs.pop(i), xs.clear(), xs.@rotate(i) (the end of xs.insert(i, v), see the parser) ;
+ * d.pop(k), d.pop(k, default), d.clear() ; del xs[i] and del d[k] come here as pop.  NULL with *handled 0:
+ * not one of them.
+ */
+static const char *check_v084_method(Semantic *s, AstNode *n, const char *receiver, int *handled) {
+    const char *name = n->text;
+    int list = is_list_type(receiver), dict = is_dict_type(receiver);
+    int pop = !strcmp(name, "pop"), clear = !strcmp(name, "clear"), rotate = !strcmp(name, "@rotate");
+    *handled = 0;
+    if (!(list && (pop || clear || rotate)) && !(dict && (pop || clear))) return NULL;
+    *handled = 1;
+    size_t argc = n->child_count - 1;
+    for (size_t i = 1; i < n->child_count; i++) {
+        if (n->children[i]->kind == AST_KWARG) {
+            report("semantic error: %s() has no argument %s=\n", name, n->children[i]->text);
+            s->had_error = 1;
+            return NULL;
+        }
+    }
+    AstNode *kids[3] = { n->children[0], argc > 0 ? n->children[1] : NULL, argc > 1 ? n->children[2] : NULL };
+    if (clear) {
+        if (argc != 0) {
+            report("semantic error: clear() expects no argument, got %zu\n", argc);
+            s->had_error = 1;
+            return NULL;
+        }
+        return to_builtin(n, list ? "@list_clear" : "@dict_clear", kids, 1, "void") ? n->type_name : NULL;
+    }
+    if (list) {
+        if (argc > 1) {
+            report("semantic error: %s() expects at most one index, got %zu arguments\n", rotate ? "insert" : "pop", argc);
+            s->had_error = 1;
+            return NULL;
+        }
+        const char *element = list_element_type(receiver);
+        if (!element) {
+            report("semantic error: pop() of a %s is not supported\n", receiver);
+            s->had_error = 1;
+            return NULL;
+        }
+        if (argc == 1) {
+            const char *it = expr_type(s, kids[1]);
+            if (!it) return NULL;
+            if (strcmp(it, "int") != 0 && !machine_bits(it)) {
+                report("semantic error: the index of %s() must be an int, got %s\n", rotate ? "insert" : "pop", shown_type(it));
+                s->had_error = 1;
+                return NULL;
+            }
+        } else {
+            kids[1] = ast_new(AST_INTEGER, "-1", 2);                 /* pop(): the last one */
+            if (!kids[1] || !set_type(kids[1], "int")) return NULL;
+        }
+        return to_builtin(n, rotate ? "@list_rotate" : "@list_pop", kids, 2, rotate ? "void" : element) ? n->type_name : NULL;
+    }
+    /* d.pop(k), d.pop(k, default) */
+    const char *key = dict_key_type(receiver), *value = dict_value_type(receiver);
+    if (argc != 1 && argc != 2) {
+        report("semantic error: pop() of a dictionary expects a key, and maybe a default value, got %zu arguments\n", argc);
+        s->had_error = 1;
+        return NULL;
+    }
+    const char *k = expr_type(s, kids[1]);
+    if (!k) return NULL;
+    if (!key_fits(key, k)) {
+        report("semantic error: dictionary key must be %s, got %s\n", key, k);
+        s->had_error = 1;
+        return NULL;
+    }
+    if (argc == 2) {
+        const char *d = expr_type_expected(s, kids[2], value);
+        if (!d || !assignable(value, d)) {
+            report("semantic error: the default value of pop() must be %s, like the values, got %s\n", value,
+                   d ? d : "invalid");
+            s->had_error = 1;
+            return NULL;
+        }
+    }
+    return to_builtin(n, argc == 2 ? "@dict_pop2" : "@dict_pop", kids, argc + 1, value) ? n->type_name : NULL;
 }
 
 /*
@@ -2958,8 +3179,51 @@ static const char *big_binary_type(Semantic *s, AstNode *n, const char *left, co
     return NULL;
 }
 
+static int is_none_literal(const AstNode *n) {
+    return n && ((n->kind == AST_IDENTIFIER && n->text && strcmp(n->text, "None") == 0) ||
+                 (n->kind == AST_CALL && n->text && strcmp(n->text, "@js_null") == 0));
+}
+
+/* V0.80: x is None, x is not None (x a json value: d.get("k"), json.loads(...), a None kept) */
+static const char *is_none_type(Semantic *s, AstNode *n) {
+    int negated = strcmp(n->text, "is not") == 0;
+    AstNode *lhs = n->children[0], *rhs = n->children[1];
+    AstNode *value = is_none_literal(rhs) ? lhs : is_none_literal(lhs) ? rhs : NULL;
+    if (!value) {
+        error_type(s, "is compares with None only: x is None, x is not None (== compares two values)");
+        return NULL;
+    }
+    const char *type = expr_type(s, value);
+    if (!type) return NULL;
+    if (!is_json(type)) {
+        char message[256];
+        snprintf(message, sizeof(message), "%s is never None in Clair (it always has a value): is None is for json values "
+                 "(d.get(\"k\"), json.loads(...))", shown_type(type));
+        error_type(s, message);
+        return NULL;
+    }
+    /* n becomes @js_isnull(value), or not @js_isnull(value) */
+    AstNode *other = value == lhs ? rhs : lhs;
+    AstNode *inner = value;
+    if (negated) {
+        AstNode *call = new_node(AST_CALL, "@js_isnull", "bool");
+        if (!call || !ast_add_child(call, value)) { ast_free(call); return NULL; }
+        inner = call;
+    }
+    ast_free(other);
+    n->kind = negated ? AST_UNARY : AST_CALL;
+    free(n->text);
+    n->text = strdup(negated ? "not" : "@js_isnull");
+    n->children[0] = inner;
+    n->children[1] = NULL;
+    n->child_count = 1;
+    if (!n->text) return NULL;
+    return set_type(n, "bool") ? n->type_name : NULL;
+}
+
 static const char *binary_type(Semantic *s, AstNode *n) {
     if (n->child_count != 2 || !n->text) return NULL;
+    if (strcmp(n->text, "is") == 0 || strcmp(n->text, "is not") == 0) return is_none_type(s, n);   /* V0.80 */
     AstNode *lhs = n->children[0], *rhs = n->children[1];
     const char *left, *right;
     /* V0.46: [x] * n already typed by its context (let xs: list[u8] = [0] * n) */
@@ -3396,6 +3660,15 @@ static const char *expr_type_expected(Semantic *s, AstNode *n, const char *expec
     /* V0.77: a value of Clair where json is expected, and json where a type of Clair is (checked when it runs) */
     if (actual && is_json(expected) && !is_json(actual) && js_from_ok(actual, 0))
         return js_wrap(n, "@js_of", "json") ? n->type_name : NULL;
+    if (actual && expected && is_json(actual) && !is_json(expected) && n && n->kind == AST_CALL && n->text &&
+        strcmp(n->text, "@js_null") == 0) {
+        /* V0.80: None goes into a json value only: an int, a text... always has a value in Clair */
+        char message[200];
+        snprintf(message, sizeof(message), "None where %s is expected: %s always has a value in Clair "
+                 "(None goes into a json value: let v: json = None)", shown_type(expected), shown_type(expected));
+        error_type(s, message);
+        return NULL;
+    }
     if (actual && expected && is_json(actual) && !is_json(expected) && js_to_ok(expected, 0))
         return js_wrap(n, "@js_to", expected) ? n->type_name : NULL;
     return actual;
@@ -3930,6 +4203,14 @@ static const char *expr_type_at(Semantic *s, AstNode *n) {
             return n->type_name;
         }
         case AST_IDENTIFIER: {
+            if (n->text && strcmp(n->text, "None") == 0 && !find_var(s, n->text)) {
+                /* V0.80: None, the json null of Python (a json value: d.get("k"), json.loads("null")...) */
+                n->kind = AST_CALL;
+                free(n->text);
+                n->text = strdup("@js_null");
+                if (!n->text) return NULL;
+                return set_type(n, "json") ? n->type_name : NULL;
+            }
             const char *type = find_var(s, n->text);
             const AstNode *named = type || !n->text ? NULL : find_function(s, n->text);
             if (named && strcmp(n->text, "main") != 0 && strncmp(n->text, "__test_", 7) != 0) {
@@ -3973,6 +4254,7 @@ static const char *expr_type_at(Semantic *s, AstNode *n) {
             return n->type_name;
         }
         case AST_CALL: {
+            if (n->text && strcmp(n->text, "@fstring") == 0) return check_fstring(s, n);     /* V0.81 */
             /* V0.75: ops[i](x), ajouteur(3)(4): a call of the value before the parentheses */
             if (n->text && strcmp(n->text, "@call") == 0 && !n->type_name && n->child_count >= 1) {
                 if (n->children[0]->kind == AST_LAMBDA) {
@@ -4232,6 +4514,11 @@ static const char *expr_type_at(Semantic *s, AstNode *n) {
             const char *receiver = expr_type(s, n->children[0]);
             if (receiver && strcmp(receiver, "string") == 0) return check_text_method(s, n);   /* V0.72 */
             if (receiver && is_json(receiver)) return check_json_method(s, n);                 /* V0.77 */
+            if (receiver && (is_list_type(receiver) || is_dict_type(receiver))) {               /* V0.84 */
+                int handled = 0;
+                const char *rt = check_v084_method(s, n, receiver, &handled);
+                if (handled) return rt;
+            }
             if (receiver && is_dict_type(receiver)) {                                          /* V0.76 */
                 int handled = 0;
                 const char *dt = check_dict_method(s, n, receiver, &handled);
@@ -4419,6 +4706,8 @@ static const char *write_target_type(Semantic *s, AstNode *n, size_t plain_child
 }
 
 static int check_stmt_at(Semantic *s, AstNode *n);
+static int error_name_ok(const char *name);                          /* V0.80 */
+static int check_except_names(Semantic *s, const AstNode *part);
 
 static int check_stmt(Semantic *s, AstNode *n) {
     size_t saved_line = sem_line;
@@ -4816,10 +5105,84 @@ static int check_stmt_at(Semantic *s, AstNode *n) {
         case AST_BREAK:
         case AST_CONTINUE:
             return 1;
+        case AST_TRY: {                                         /* V0.80 */
+            if (!check_block(s, n->children[0], 1)) return 0;
+            for (size_t i = 1; i < n->child_count; i++) {
+                AstNode *part = n->children[i];
+                if (part->kind != AST_EXCEPT || part->child_count != 1) { error_type(s, "invalid try"); return 0; }
+                int handler = !part->type_name || part->type_name[0] != '@';
+                if (handler && !check_except_names(s, part)) return 0;
+                enter_scope(s);
+                int ok = !part->text || add_var(s, part->text, "string");   /* except ValueError as e: e is its message */
+                if (handler) s->except_depth++;
+                ok = ok && check_block(s, part->children[0], 0);
+                if (handler) s->except_depth--;
+                leave_scope(s);
+                if (!ok) return 0;
+            }
+            return 1;
+        }
+        case AST_RAISE: {                                       /* V0.80 */
+            if (!n->text) {
+                if (s->except_depth == 0) {
+                    error_type(s, "raise alone gives again the error of an except: here, write raise ValueError(\"...\")");
+                    return 0;
+                }
+                return 1;
+            }
+            if (!error_name_ok(n->text)) {
+                char message[256];
+                snprintf(message, sizeof(message), "raise %s: not the name of an error (ValueError, KeyError... or a name of "
+                         "yours ending with Error)", n->text);
+                error_type(s, message);
+                return 0;
+            }
+            if (n->child_count == 1) {
+                const char *type = expr_type(s, n->children[0]);
+                if (!type) return 0;
+                if (strcmp(type, "string") != 0) {
+                    error_type(s, "raise ValueError(message): the message is a string (str(x) for a number)");
+                    return 0;
+                }
+            }
+            return 1;
+        }
         default:
             error_type(s, "invalid statement node");
             return 0;
     }
+}
+
+/* V0.80: the name of an error: those of Python (ValueError, KeyError...), or a name of yours ending with Error or
+ * Exception (raise SoldeError("...")), which is then an Exception */
+static int error_name_ok(const char *name) {
+    if (!name || !*name || !isupper((unsigned char)name[0])) return 0;
+    for (const char *c = name; *c; c++) if (!isalnum((unsigned char)*c) && *c != '_') return 0;
+    size_t n = strlen(name);
+    if (n >= 5 && strcmp(name + n - 5, "Error") == 0) return 1;
+    if (n >= 9 && strcmp(name + n - 9, "Exception") == 0) return 1;
+    return strcmp(name, "StopIteration") == 0 || strcmp(name, "KeyboardInterrupt") == 0;
+}
+
+static int check_except_names(Semantic *s, const AstNode *part) {
+    const char *names = part->type_name;
+    while (names && *names) {
+        const char *end = strchr(names, ',');
+        size_t len = end ? (size_t)(end - names) : strlen(names);
+        char name[128];
+        if (len >= sizeof(name)) len = sizeof(name) - 1;
+        memcpy(name, names, len);
+        name[len] = '\0';
+        if (!error_name_ok(name)) {
+            char message[256];
+            snprintf(message, sizeof(message), "except %s: not the name of an error (ValueError, KeyError, ZeroDivisionError, "
+                     "Exception... or a name of yours ending with Error)", name);
+            error_type(s, message);
+            return 0;
+        }
+        names = end ? end + 1 : NULL;
+    }
+    return 1;
 }
 
 static int check_block(Semantic *s, AstNode *block, int create_scope) {
@@ -4895,6 +5258,20 @@ static int always_returns(const AstNode *n) {
         case AST_WHILE:
             return n->child_count == 2 && n->children[0]->kind == AST_BOOL && n->children[0]->text &&
                    strcmp(n->children[0]->text, "true") == 0 && !breaks_out(n->children[1]);
+        case AST_RAISE:                                         /* V0.80: it never goes on */
+            return 1;
+        case AST_TRY: {                                         /* V0.80: the try and every except return, or the finally does */
+            int all = always_returns(n->children[0]);
+            for (size_t i = 1; i < n->child_count; i++) {
+                const AstNode *part = n->children[i];
+                if (part->type_name && strcmp(part->type_name, "@finally") == 0) {
+                    if (always_returns(part->children[0])) return 1;
+                } else if (!part->type_name || strcmp(part->type_name, "@else") != 0) {
+                    all = all && always_returns(part->children[0]);
+                }
+            }
+            return all;
+        }
         default:
             return 0;
     }

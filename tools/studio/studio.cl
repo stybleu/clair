@@ -455,14 +455,14 @@ def verifier(req: Request, nom: string) -> Response {
     return web.json("{\"ok\":" + oui(c.code == 0) + ",\"erreurs\":" + web.json_string(c.err + c.out) + ",\"ms\":" + duree + "}")
 }
 
-// V0.59 : la source des modules os et web (V0.61 plot, V0.66 gui et nbody), pour l'autocompletion de l'editeur
+// V0.59 : la source des modules os et web (V0.61 plot, V0.66 gui et nbody, V0.79.1 pdf), pour l'autocompletion de l'editeur
 @web.route("/api/module/<nom>")
 def module_source(req: Request, nom: string) -> Response {
     if not autorise(req) {
         return refus()
     }
     let chemin: string = os.join(racine(), "src/clair_" + nom + ".cl")
-    if (nom != "os" and nom != "web" and nom != "plot" and nom != "gui" and nom != "nbody") or not os.is_file(chemin) {
+    if (nom != "os" and nom != "web" and nom != "plot" and nom != "gui" and nom != "nbody" and nom != "pdf") or not os.is_file(chemin) {
         return web.error(404, "pas de module " + nom)
     }
     return web.text(read_text(chemin))
@@ -526,6 +526,58 @@ def code_c(req: Request, nom: string) -> Response {
         return web.text("// Lance d'abord le programme : le C apparait apres la compilation.\n")
     }
     return web.text(read_text(chemin))
+}
+
+// ---- V0.82.2 : la fenetre d'un programme gui lance dans Termux ----
+// Le programme lit la cle du Studio (data/jeton) et son port (data/port), et envoie l'adresse de sa
+// fenetre ici. La page du Studio la demande chaque seconde et l'ouvre par-dessus l'editeur.
+
+// http://127.0.0.1:PORT/CLE/ : rien d'autre
+def adresse_gui_valide(a: string) -> bool {
+    let debut: string = "http://127.0.0.1:"
+    if len(a) < len(debut) + 12 or len(a) > 120 or a[0:len(debut)] != debut or a[len(a) - 1:len(a)] != "/" {
+        return false
+    }
+    let barres: int = 0
+    for i in range(len(debut), len(a)) {
+        let c: int = ord(a[i:i + 1])
+        if c == 47 {
+            barres += 1
+        } elif not ((c >= 48 and c <= 57) or (c >= 97 and c <= 102)) {
+            return false
+        }
+    }
+    return barres == 2
+}
+
+@web.route("/api/fenetre", "POST")
+def annoncer_fenetre(req: Request) -> Response {
+    if req.arg("t", "") != web.load("jeton", "?") {
+        return refus()
+    }
+    let a: string = strip(req.body)
+    if not adresse_gui_valide(a) {
+        return web.error(400, "pas une fenetre de Clair")
+    }
+    web.save("fenetre", a)
+    web.save("fenetre_quand", str(os.time()))
+    return web.json("{\"ok\":true}")
+}
+
+// la fenetre annoncee (une fois), si elle a moins d'une minute
+@web.route("/api/fenetre")
+def fenetre_annoncee(req: Request) -> Response {
+    if not autorise(req) {
+        return refus()
+    }
+    let a: string = web.load("fenetre", "")
+    if a != "" {
+        web.save("fenetre", "")
+        if os.time() - float(web.load("fenetre_quand", "0")) > 60.0 {
+            a = ""
+        }
+    }
+    return web.json("{\"adresse\":\"" + a + "\"}")
 }
 
 // ---- V0.61 : les figures de plot.show() ----
@@ -802,6 +854,8 @@ def main() -> int {
         os.remove(os.join(figures, f))
     }
     os.set_env("CLAIR_PLOT_DIR", figures)
+    // V0.82.1 : la fenetre d'un programme gui s'affiche dans le Studio (une ligne ESC[clair:gui adresse])
+    os.set_env("CLAIR_GUI_STUDIO", "1")
     if len(os.listdir(d)) == 0 {
         write_file(os.join(d, "bonjour.cl"), "def main() -> int {\n    let nom: string = \"Clair\"\n    print(\"Bonjour depuis \" + nom)\n    for i in range(1, 6) {\n        print(str(i) + \" au carre = \" + str(i * i))\n    }\n    return 0\n}\n")
     }
@@ -814,6 +868,10 @@ def main() -> int {
     if len(a) > 1 {
         port = int(a[1])
     }
+    if port > 0 {
+        web.save("port", str(port))             // V0.82.2 : les programmes gui de Termux trouvent le Studio
+    }
+    web.save("fenetre", "")
     let adresse: string = "http://127.0.0.1:" + str(port) + "/?t=" + jeton
     print("Clair Studio : " + adresse)
     print("dossier : " + d)

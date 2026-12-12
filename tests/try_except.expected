@@ -1,0 +1,44 @@
+42
+-1
+IndexError : list index 10 out of bounds for length 3
+ArithmeticError : division by zero
+KeyError : dictionary key 'b' not found
+ValueError : could not convert string to float: 'x1'
+Exception : max() iterable argument is empty
+TypeError : ord() expected a character, but string of length 2 found
+n vaut 5 : invalid literal for int() with base 10: 'x'
+finally
+attrape : mauvais montant
+rien
+else
+tour 0
+fin du tour 0
+fin du tour 1
+tour 2
+fin du tour 2
+fin du tour 3
+finally dedans
+dehors : dedans
+je relance
+relancee : division by zero
+finally avant deux
+dehors : deux
+saute treize
+1395375206400
+3
+1
+lambda : division by zero
+1
+3
+2
+invalid literal for int() with base 10: 'quatre'
+80352
+matrice : IndexError
+JSONDecodeError : Expecting property name enclosed in double quotes: line 1 column 2 (char 1)
+TypeError : list indices must be integers or slices, not str
+0
+1
+1
+0
+None
+{"a": null, "b": [1, null]}

@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block titre %}Importer un relevé{% endblock %}
+{% block contenu %}
+<nav class="mois">
+  <a href="/" aria-label="Retour au budget">‹</a>
+  <h1>Relevé de compte</h1>
+  <span></span>
+</nav>
+{% if erreur %}
+<section>
+  <p class="erreur">{{ erreur }}</p>
+  <p><a href="/">Revenir au budget</a></p>
+</section>
+{% else %}
+<form method="post" action="/importer/{{ jeton }}">
+  <section>
+    <h2>{{ nombre }} opérations trouvées</h2>
+    <p>{{ resume }}</p>
+    {% if deja %}<p class="aide">{{ deja }}</p>{% endif %}
+    <p class="aide">Décoche ce qui ne doit pas entrer dans le budget, et change une catégorie si besoin.</p>
+  </section>
+  {% if solde_releve %}
+  <section>
+    <h2>Solde du compte</h2>
+    <p>{{ solde_releve }}</p>
+    {% if comparaison %}<p class="{{ comparaison_classe }}">{{ comparaison }}</p>{% endif %}
+    <label class="case"><input type="checkbox" name="regler_solde" value="1" {{ regler }}> Suivre le compte à partir de ce solde</label>
+  </section>
+  {% endif %}
+  <section>
+    <ul class="operations import">
+    {% for i, coche, jour, nature, libelle, montant, categorie, note in lignes %}
+      <li class="{{ nature }}">
+        <input type="checkbox" name="garder_{{ i }}" value="1" {{ coche }} aria-label="Garder cette opération">
+        <div class="texte">
+          <strong>{{ libelle }}</strong>
+          <small>{{ jour }}{% if note %} · {{ note }}{% endif %}</small>
+          <input name="cat_{{ i }}" value="{{ categorie }}" list="categories" class="cat" aria-label="Catégorie">
+        </div>
+        <div class="montant">{{ montant }}</div>
+      </li>
+    {% endfor %}
+    </ul>
+  </section>
+  {% include "categories.html" %}
+  <button class="large">Enregistrer les opérations cochées</button>
+</form>
+<form method="post" action="/importer/{{ jeton }}/annuler" class="annuler">
+  <button class="secondaire">Annuler</button>
+</form>
+{% endif %}
+{% endblock %}

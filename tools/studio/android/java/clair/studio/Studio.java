@@ -47,6 +47,12 @@ import java.net.URL;
  *    Studio s'il ne tourne pas, puis de lire sa cle (tools/studio/data/jeton).
  * L'adresse est gardee pour les fois suivantes.
  *
+ * V0.82.3 : le Termux du Play Store n'a pas RUN_COMMAND : la page le dit, et propose le raccourci « Clair Studio »
+ * de Termux (cree par studio.sh), qui lance le Studio puis ouvre l'appli.
+ * Avant de lancer le Studio, un essai rapide en arriere-plan (echo) dit si Termux accepte les commandes
+ * de l'appli. S'il refuse (allow-external-apps), la page le dit en clair, avec la commande a coller dans Termux
+ * (bouton Copier) et un bouton qui ouvre Termux ; revenu dans l'appli, elle reessaie toute seule.
+ *
  * V0.71.7 : aucune classe anonyme ni interne (non statique). Java 21 leur ajoute un attribut MethodParameters
  * sans noms, que le d8 de Termux (R8 3.3) ne sait pas lire. Les classes du bas sont statiques, et les suites
  * d'une sonde passent par des numeros d'etape.
@@ -57,9 +63,11 @@ public class Studio extends Activity {
     static final String SH = "/data/data/com.termux/files/usr/bin/sh";
     static final String MAISON = "/data/data/com.termux/files/home";
     static final String DEFAUT = "http://127.0.0.1:8090/";
-    static final int DEMANDE_PERMISSION = 1, RESULTAT_JETON = 2, RESULTAT_LANCEMENT = 3;
+    static final int DEMANDE_PERMISSION = 1, RESULTAT_JETON = 2, RESULTAT_LANCEMENT = 3, RESULTAT_ESSAI = 4;
+    // V0.82.3 : ce que Termux doit contenir pour accepter les commandes de l'appli (une fois)
+    static final String AUTORISER = "clear; mkdir -p ~/.termux && echo \"allow-external-apps = true\" >> ~/.termux/termux.properties && termux-reload-settings && echo OK";
     static final int FLAG_MUTABLE = 0x02000000;            // PendingIntent.FLAG_MUTABLE (Android 12)
-    static final int REESSAYER = 1, REGLAGES = 2;          // les boutons des pages d'attente
+    static final int REESSAYER = 1, REGLAGES = 2, OUVRIR_TERMUX = 4, COPIER = 8;   // les boutons des pages d'attente
 
     // ce qu'il faut faire quand une sonde revient
     static final int E_CONNECTER = 1, E_ATTENTE = 2;
@@ -69,7 +77,7 @@ public class Studio extends Activity {
     static final int A_LANCER = 1, A_JETON = 2;
     // les taches remises a plus tard sur le fil de l'interface
     static final int T_DEMARRER = 1, T_RECONNECTER = 2, T_REGLAGES = 3, T_BARRES_CLAIRES = 4, T_BARRES_SOMBRES = 5,
-            T_SONDER_ENCORE = 6, T_DELAI_JETON = 7;
+            T_SONDER_ENCORE = 6, T_DELAI_JETON = 7, T_DELAI_ESSAI = 8, T_TERMUX = 9, T_COPIER = 10;
 
     Vue vue;
     SharedPreferences prefs;
@@ -79,6 +87,7 @@ public class Studio extends Activity {
     boolean occupe = false;       // une tentative est en cours
     boolean parti = false;        // l'appli a ete quittee (Termux, l'accueil...) depuis la derniere erreur
     boolean attendJeton = false;
+    boolean attendEssai = false;  // V0.82.3 : l'essai (echo) envoye a Termux n'a pas encore repondu
     int apresPermission = 0;
     boolean dejaLance = false;    // connecter : le Studio a deja ete lance (ou attendu)
     boolean cleLue = false;       // connecter : la cle vient d'etre lue dans Termux
@@ -188,6 +197,7 @@ public class Studio extends Activity {
         occupe = false;
         attente = false;
         attendJeton = false;
+        attendEssai = false;
         vue.loadUrl(a);
     }
 
@@ -225,6 +235,7 @@ public class Studio extends Activity {
         essai++;
         occupe = true;
         attendJeton = false;
+        attendEssai = false;
         page("Clair Studio", "Connexion au Studio…", 0);
         connecter(false, false);
     }
@@ -250,7 +261,7 @@ public class Studio extends Activity {
             // studio.sh le demarre peut-etre deja : quelques secondes avant de le lancer nous-memes
             attendre(base(), 4000, S_AVANT_LANCER);
         } else {
-            erreur("Le Studio ne répond pas", "Regarde la session « Clair Studio » dans Termux.", REESSAYER);
+            erreur("Le Studio ne répond pas", "Regarde la session « Clair Studio » dans Termux.", REESSAYER | OUVRIR_TERMUX);
         }
     }
 
@@ -272,7 +283,7 @@ public class Studio extends Activity {
             } else {
                 if (c > 0) connecter(true, false);
                 else erreur("Termux n'a pas démarré le Studio",
-                        "Regarde la session « Clair Studio » dans Termux, ou lance le Studio toi-même : <code>sh ~/clair/tools/studio/studio.sh</code>", REESSAYER);
+                        "Regarde la session « Clair Studio » dans Termux, ou lance le Studio toi-même : <code>sh ~/clair/tools/studio/studio.sh</code>", REESSAYER | OUVRIR_TERMUX);
             }
             return;
         }
@@ -290,8 +301,13 @@ public class Studio extends Activity {
         else if (quoi == T_SONDER_ENCORE) {
             if (n == essai) sonder(attCible, E_ATTENTE);
         } else if (quoi == T_DELAI_JETON) {
-            if (n == essai && attendJeton) erreur("Termux n'a pas répondu",
-                    "Dans Termux, <code>~/.termux/termux.properties</code> doit contenir <code>allow-external-apps = true</code>. Sinon, lance le Studio depuis Termux : <code>sh ~/clair/tools/studio/studio.sh</code>", REESSAYER);
+            if (n == essai && attendJeton) pasDeReponse();
+        } else if (quoi == T_DELAI_ESSAI) {
+            if (n == essai && attendEssai) pasDeReponse();
+        } else if (quoi == T_TERMUX) ouvrirTermux();
+        else if (quoi == T_COPIER) {
+            new Pont(this).copier(AUTORISER);
+            vue.evaluateJavascript("var b=document.getElementById('copier');if(b)b.textContent='Copiée ✓'", null);
         }
     }
 
@@ -327,6 +343,19 @@ public class Studio extends Activity {
             erreur("Termux n'est pas installé", "Clair Studio se lance dans Termux, où Clair est installé.", 0);
             return;
         }
+        // V0.82.3 : le Termux du Play Store n'a pas RUN_COMMAND (ni la permission) : le raccourci de Termux a la place
+        try {
+            getPackageManager().getPermissionInfo(PERMISSION, 0);
+        } catch (PackageManager.NameNotFoundException e) {
+            erreur("Lance le Studio avec le raccourci",
+                    "Ton Termux (celui du Play Store) ne laisse pas les autres applis lancer des commandes : "
+                            + "Clair Studio ne peut pas démarrer le Studio lui-même.<br><br>Utilise le raccourci <b>Clair Studio</b> "
+                            + "de Termux : appui long sur l'écran d'accueil, <b>Widgets</b>, <b>Termux</b>, puis choisis "
+                            + "<b>Clair Studio</b>. Un toucher démarre le Studio et ouvre cette appli.<br><br>Le raccourci est créé "
+                            + "par <code>sh ~/clair/tools/studio/studio.sh</code> (lancé une fois dans Termux).",
+                    OUVRIR_TERMUX | REESSAYER);
+            return;
+        }
         if (checkSelfPermission(PERMISSION) == PackageManager.PERMISSION_GRANTED) {
             faire(action);
             return;
@@ -343,7 +372,11 @@ public class Studio extends Activity {
         apresPermission = 0;
         if (g.length > 0 && g[0] == PackageManager.PERMISSION_GRANTED && a != 0) faire(a);
         else erreur("Sans autorisation",
-                "Clair Studio ne peut pas lancer le Studio lui-même. Lance-le depuis Termux : <code>sh ~/clair/tools/studio/studio.sh</code>. Il s'ouvrira ici.", REESSAYER | REGLAGES);
+                "Clair Studio ne peut pas lancer le Studio lui-même. Touche <b>Autorisations de l'appli</b>, <b>Autorisations</b>, "
+                        + "puis <b>⋮</b> (en haut à droite) et <b>Toutes les autorisations</b> : sous « Autres autorisations », "
+                        + "active <b>Run commands in Termux environment</b>. Reviens ici : l'appli réessaie toute seule."
+                        + "<br><br>Sinon, lance le Studio depuis Termux : <code>sh ~/clair/tools/studio/studio.sh</code>. Il s'ouvrira ici.",
+                REGLAGES | REESSAYER);
     }
 
     void faire(int action) {
@@ -351,14 +384,24 @@ public class Studio extends Activity {
         else if (action == A_JETON) jeton();
     }
 
-    // le Studio, dans une nouvelle session de Termux (Termux reste derriere l'appli)
+    // V0.82.3 : d'abord un essai rapide en arriere-plan : Termux accepte-t-il les commandes de l'appli ?
     void lancer() {
+        Intent i = commande("echo clair", true, "Clair Studio : essai");
+        i.putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", resultat(RESULTAT_ESSAI));
+        if (!envoyer(i)) return;
+        attendEssai = true;
+        page("Clair Studio", "Démarrage du Studio dans Termux…", 0);
+        ui.postDelayed(new Tache(this, T_DELAI_ESSAI, essai), 15000);
+    }
+
+    // le Studio, dans une nouvelle session de Termux (Termux reste derriere l'appli)
+    void lancerSession() {
         Intent i = commande("CLAIR_STUDIO_OUVRIR=0 exec sh \"$HOME/clair/tools/studio/studio.sh\" \"\" " + port(), false, "Clair Studio");
         i.putExtra("com.termux.RUN_COMMAND_SESSION_ACTION", "2");
         i.putExtra("com.termux.RUN_COMMAND_SHELL_NAME", "Clair Studio");
         i.putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", resultat(RESULTAT_LANCEMENT));
         if (!envoyer(i)) return;
-        page("Clair Studio", "Démarrage du Studio dans Termux… <span id=\"n\"></span>", 0);
+        page("Clair Studio", "Démarrage du Studio dans Termux… <span id=\"n\"></span><br><small>La première fois, ou après une mise à jour, Clair se compile d'abord : quelques minutes.</small>", OUVRIR_TERMUX);
         attendre(base(), 240000, S_APRES_LANCER);
     }
 
@@ -379,6 +422,18 @@ public class Studio extends Activity {
         String sortie = b == null ? null : b.getString("stdout");
         String probleme = b == null ? null : b.getString("errmsg");
         int fin = b == null ? -1 : b.getInt("exitCode", -1);
+        if (probleme != null && probleme.contains("allow-external-apps") && (attendJeton || attendEssai || (attente && occupe))) {
+            autoriser();
+            return;
+        }
+        if (demande == RESULTAT_ESSAI) {
+            if (!attendEssai) return;
+            attendEssai = false;
+            if (sortie != null && sortie.contains("clair")) lancerSession();
+            else if (probleme != null && probleme.length() > 0) erreur("Termux a refusé", html(probleme), REESSAYER | OUVRIR_TERMUX);
+            else erreur("Termux n'a pas lancé la commande", "Code de sortie " + fin + ". Ouvre Termux, puis reviens ici.", REESSAYER | OUVRIR_TERMUX);
+            return;
+        }
         if (demande == RESULTAT_JETON) {
             if (!attendJeton) return;
             attendJeton = false;
@@ -387,15 +442,39 @@ public class Studio extends Activity {
                 prefs.edit().putString("adresse", base() + "?t=" + t).apply();
                 connecter(true, true);
             } else if (probleme != null && probleme.length() > 0) {
-                erreur("Termux a refusé", html(probleme), REESSAYER);
+                erreur("Termux a refusé", html(probleme), REESSAYER | OUVRIR_TERMUX);
             } else {
                 erreur("Pas de clé du Studio", "Lance le Studio une fois depuis Termux : <code>sh ~/clair/tools/studio/studio.sh</code>", REESSAYER);
             }
         } else if (demande == RESULTAT_LANCEMENT) {
             // la session s'est arretee (ou Termux a refuse) pendant que l'appli attendait le Studio
             if (!attente || !occupe) return;
-            if (probleme != null && probleme.length() > 0) erreur("Termux a refusé", html(probleme), REESSAYER);
-            else erreur("Le Studio s'est arrêté", "Code de sortie " + fin + ". Regarde la session « Clair Studio » dans Termux.", REESSAYER);
+            if (probleme != null && probleme.length() > 0) erreur("Termux a refusé", html(probleme), REESSAYER | OUVRIR_TERMUX);
+            else erreur("Le Studio s'est arrêté", "Code de sortie " + fin + ". Regarde la session « Clair Studio » dans Termux.", REESSAYER | OUVRIR_TERMUX);
+        }
+    }
+
+    // V0.82.3 : Termux refuse les commandes des autres applis tant que termux.properties ne les autorise pas
+    void autoriser() {
+        erreur("Termux doit autoriser Clair Studio",
+                "Une seule fois : ouvre Termux, colle cette commande et valide, puis reviens ici (l'appli réessaie toute seule).<br><br><code>"
+                        + html(AUTORISER) + "</code>", COPIER | OUVRIR_TERMUX | REESSAYER);
+    }
+
+    // Termux n'a rien repondu : pas demarre, ou il refuse sans le dire
+    void pasDeReponse() {
+        erreur("Termux n'a pas répondu",
+                "Ouvre Termux une fois (il démarre), puis reviens ici. Si ça recommence, colle cette commande dans Termux : <br><br><code>"
+                        + html(AUTORISER) + "</code><br><br>ou lance le Studio toi-même : <code>sh ~/clair/tools/studio/studio.sh</code>",
+                COPIER | OUVRIR_TERMUX | REESSAYER);
+    }
+
+    void ouvrirTermux() {
+        try {
+            Intent i = getPackageManager().getLaunchIntentForPackage(TERMUX);
+            if (i != null) startActivity(i);
+        } catch (RuntimeException e) {
+            // Termux absent
         }
     }
 
@@ -421,6 +500,7 @@ public class Studio extends Activity {
         essai++;
         occupe = false;
         attendJeton = false;
+        attendEssai = false;
         page(titre, texte, boutons);
     }
 
@@ -439,7 +519,9 @@ public class Studio extends Activity {
                 .append("button{font:inherit;font-weight:600;padding:10px 16px;margin:0 8px 8px 0;border:0;border-radius:8px;background:")
                 .append(accent).append(";color:").append(sur).append("}button.second{background:").append(bloc).append(";color:").append(ecrit).append("}")
                 .append("</style></head><body><main><h1>").append(html(titre)).append("</h1><p>").append(texte).append("</p>");
-        if ((boutons & REESSAYER) != 0) b.append("<button onclick=\"ClairAndroid.reessayer()\">Réessayer</button>");
+        if ((boutons & COPIER) != 0) b.append("<button id=\"copier\" onclick=\"ClairAndroid.copierAutorisation()\">Copier la commande</button>");
+        if ((boutons & OUVRIR_TERMUX) != 0) b.append("<button class=\"second\" onclick=\"ClairAndroid.termux()\">Ouvrir Termux</button>");
+        if ((boutons & REESSAYER) != 0) b.append("<button class=\"second\" onclick=\"ClairAndroid.reessayer()\">Réessayer</button>");
         if ((boutons & REGLAGES) != 0) b.append("<button class=\"second\" onclick=\"ClairAndroid.reglages()\">Autorisations de l'appli</button>");
         b.append("</main></body></html>");
         vue.loadDataWithBaseURL(null, b.toString(), "text/html", "utf-8", null);
@@ -608,6 +690,16 @@ public class Studio extends Activity {
         @JavascriptInterface
         public void reglages() {
             s.ui.post(new Tache(s, T_REGLAGES, 0));
+        }
+
+        @JavascriptInterface
+        public void termux() {
+            s.ui.post(new Tache(s, T_TERMUX, 0));
+        }
+
+        @JavascriptInterface
+        public void copierAutorisation() {
+            s.ui.post(new Tache(s, T_COPIER, 0));
         }
 
         @JavascriptInterface

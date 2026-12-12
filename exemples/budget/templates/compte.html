@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block titre %}Le solde du compte{% endblock %}
+{% block contenu %}
+<nav class="mois">
+  <a href="/" aria-label="Retour au budget">‹</a>
+  <h1>Le solde du compte</h1>
+  <span></span>
+</nav>
+<form method="post" action="/compte" class="ajout">
+  <p class="aide">Donne le solde que ta banque affiche, et le jour. Les opérations des jours suivants s'y ajoutent : le budget suit alors ton compte comme la banque, mois après mois.</p>
+  {% if erreur %}<p class="erreur">{{ erreur }}</p>{% endif %}
+  {% if actuel %}<p>{{ actuel }}</p>{% endif %}
+  <label class="champ">Solde du compte (en €, -50 pour un découvert)
+    <input name="montant" value="{{ montant }}" inputmode="decimal" placeholder="1 234,56" required autocomplete="off">
+  </label>
+  <label class="champ">Le soir du
+    <input type="date" name="date" value="{{ date }}" required>
+  </label>
+  <button>Enregistrer</button>
+  <p class="aide">Aujourd'hui, ton budget dit {{ budget }}.</p>
+</form>
+{% if actuel %}
+<form method="post" action="/compte" class="annuler">
+  <input type="hidden" name="effacer" value="1">
+  <button class="secondaire">Ne plus suivre le solde (repartir de la première opération)</button>
+</form>
+{% endif %}
+{% endblock %}

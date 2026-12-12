@@ -1,9 +1,9 @@
 // V0.66: the module gui (import gui), written in Clair and built into the compiler.
 // A window to draw in, in real time, like pygame: shapes, text, images, the keyboard, the mouse
 // (or a finger). The work is done in C (clair_gui_rt.c) through the __gui_... functions, which only
-// this file can call. SDL3 is loaded when the window opens: a program that never opens one does
-// not need it. In Termux: pkg install x11-repo && pkg install sdl3 termux-x11-nightly, and the app
-// Termux:X11, where the window appears.
+// this file can call. V0.82: in Termux the window is a page of Chrome, opened by the program (nothing
+// to install); elsewhere SDL3 when there is a screen, else the browser too. CLAIR_GUI=navigateur or
+// CLAIR_GUI=x11 chooses.
 //
 //     let w: Window = gui.open("Balle", 800, 600)
 //     while w.running() {
@@ -166,6 +166,13 @@ Class Window {
         return __gui_polygon(xs, ys, 0)
     }
 
+    // V0.82: a grid of nx * ny values (row after row) in the rectangle x, y, w, h: each value, from 0
+    // to 1, says how much of the color covers its cell (pheromones, heat...)
+    def field(values: list[float], nx: int, ny: int, x: float, y: float, w: float, h: float, c: Color) -> int {
+        __gui_set_color(c.r, c.g, c.b, c.a)
+        return __gui_field(values, nx, ny, x, y, w, h)
+    }
+
     // text (accents included); size: the height of a letter in pixels (8, 16, 24...)
     def text(s: string, x: float, y: float, size: float, c: Color) -> int {
         __gui_set_color(c.r, c.g, c.b, c.a)
@@ -240,12 +247,13 @@ Class Window {
     }
 }
 
-// opens the window; width and height 0: the whole screen (in Termux, the app Termux:X11 shows it)
+// opens the window; width and height 0: the whole screen. V0.82: in Termux the window is a page of the
+// browser (Chrome), opened by the program: no X11 (CLAIR_GUI=x11: the app Termux:X11, as before)
 def open(title: string, width: int, height: int) -> Window {
     return Window(__gui_open(title, width, height))
 }
 
-// true when SDL3 is there: a window can open
+// true when a window can open (V0.82: always, in the browser)
 def available() -> bool {
     return __gui_available()
 }

@@ -108,6 +108,38 @@ for _ in $(seq 1 100); do
 done
 printf '%s' "$R" | grep -q '"code":137' || echec "la boucle arretee : $R"
 
+# V0.82.1 : un programme gui lance par le Studio annonce sa fenetre (ESC[clair:gui adresse]) : l'editeur
+# l'ouvre par-dessus lui-meme ; rien n'est ouvert par le programme
+$C POST /api/ecrire/fenetre.cl 'corps=import gui\n\ndef main() -> int {\n    let w: Window = gui.open("Essai", 100, 80)\n    while w.running() {\n        w.present()\n    }\n    return 0\n}\n' "$S" > /dev/null
+ID="$($C POST /api/lancer/fenetre.cl 'corps=' "$S" | corps | sed -n 's/.*"id":\([0-9]*\).*/\1/p')"
+[ -n "$ID" ] || echec "lancer un programme gui"
+SORTIE=""
+for _ in $(seq 1 400); do
+    SORTIE="$SORTIE$($C GET "/api/suivre/$ID" "$S" | corps)"
+    printf '%s' "$SORTIE" | grep -q 'clair:gui http:' && break
+    sleep 0.05
+done
+printf '%s' "$SORTIE" | grep -q 'clair:gui http:[\\/]*127\.0\.0\.1:[0-9]*[\\/]*[0-9a-f]*[\\/]*\]' || echec "la fenetre du programme gui n'est pas annoncee : $SORTIE"
+$C POST "/api/arreter/$ID" 'corps=' "$S" | corps | grep -q '"ok":true' || echec "arreter le programme gui"
+# V0.82.2 : un programme gui lance dans Termux (hors du Studio) envoie sa fenetre au Studio qui tourne ;
+# la page la demande (/api/fenetre) et l'ouvre ; une seule fois
+"$ROOT/build/clair" "$ROOT/build/studio_projets/fenetre.cl" -o fenetre_dehors > /dev/null 2>&1 || echec "compiler le programme gui"
+$C GET /api/fenetre "$S" | corps | grep -q '"adresse":""' || echec "une fenetre annoncee sans programme"
+echo "$PORT" > data/port                  # le Studio du test a un port pris au hasard (0) : il ne l'ecrit pas
+CLAIR_STUDIO_DONNEES="$PWD/data" CLAIR_GUI=navigateur ./fenetre_dehors > dehors.out 2> dehors.err &
+PIDF=$!
+R=""
+for _ in $(seq 1 100); do
+    R="$($C GET /api/fenetre "$S" | corps)"
+    printf '%s' "$R" | grep -q '"adresse":"http' && break
+    sleep 0.1
+done
+kill $PIDF 2> /dev/null
+printf '%s' "$R" | grep -q '"adresse":"http://127\.0\.0\.1:[0-9]*/[0-9a-f]*/"' || echec "la fenetre d'un programme de Termux n'arrive pas au Studio : $R $(cat dehors.err)"
+grep -q 'the window is in Clair Studio' dehors.err || echec "le programme ne dit pas ou est sa fenetre : $(cat dehors.err)"
+$C GET /api/fenetre "$S" | corps | grep -q '"adresse":""' || echec "la fenetre annoncee deux fois"
+$C POST "/api/fenetre?t=mauvais" 'corps=http://127.0.0.1:1/abcdef0123/' | code | grep -q 403 || echec "une fenetre annoncee sans la cle"
+
 # V0.71.2 : un programme qui ecrit beaucoup : sa sortie arrive par gros morceaux (jusqu'a 1 Mo par appel), pas
 # 64 Ko (avant : 22 appels ici, et une centaine dans la page, qui attendait 150 ms entre deux)
 $C POST /api/ecrire/beaucoup.cl 'corps=def main() -> int {\n    for i in range(100000) {\n        print("ligne " + str(i) + " : du texte pour remplir")\n    }\n    return 0\n}\n' "$S" > /dev/null

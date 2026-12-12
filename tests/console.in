@@ -1,0 +1,55 @@
+let a = 6
+a * 7
+let nom = "Clair"
+nom
+f"{nom} {a}"
+2.5 * 2
+a > 3
+[1, 2, 3]
+let a = 10
+a + 1
+x + 1
+a + "z"
+def carre(x: int) -> int {
+    return x * x
+}
+carre(a)
+def carre(x: int) -> int {
+    return x * x * x
+}
+carre(2)
+Class Point {
+    x: float
+    y: float
+}
+let p = Point(1.0, 2.5)
+p.x + p.y
+let s = 0
+for i in range(5) {
+    s += i
+}
+s
+if a > 5 {
+    print("grand")
+} elif a > 1 {
+    print("moyen")
+} else {
+    print("petit")
+}
+let qui = input("Nom ? ")
+Guillaume
+f"Bonjour {qui}"
+let n = input_int()
+41
+n + 1
+let r = randint(1, 1000000)
+let r2 = r
+r == r2
+let l = [1, 2]
+l[5]
+print("encore là")
+print("à oublier")
+:annuler
+// un commentaire
+:sauver console_test.cl
+:inconnu

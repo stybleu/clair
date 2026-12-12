@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% block titre %}Budget · {{ mois_nom }}{% endblock %}
+{% block contenu %}
+<nav class="mois">
+  <a href="/?mois={{ mois_avant }}" aria-label="Mois précédent">‹</a>
+  <h1>{{ mois_nom }}</h1>
+  <a href="/?mois={{ mois_apres }}" aria-label="Mois suivant">›</a>
+</nav>
+{% if autre_mois %}<p class="centre"><a href="/">Revenir au mois en cours</a></p>{% endif %}
+{% if message %}<p class="message">{{ message }}</p>{% endif %}
+{% if verif %}<p class="message {{ verif_classe }}">{{ verif }}</p>{% endif %}
+
+<section class="resume">
+  <div class="carte"><span>Revenus</span><strong class="revenu">{{ revenus }}</strong></div>
+  <div class="carte"><span>Dépenses</span><strong class="depense">{{ depenses }}</strong></div>
+  <div class="carte reste {{ solde_classe }}"><span>Reste du mois</span><strong>{{ solde }}</strong></div>
+</section>
+
+<section class="compte">
+  <div class="ligne"><span>{{ debut_label }}</span><strong class="{{ debut_classe }}">{{ debut_mois }}</strong></div>
+  <div class="ligne"><span>{{ fin_label }}</span><strong class="{{ fin_classe }}">{{ fin_mois }}</strong></div>
+  <p class="aide">{{ compte_aide }} <a href="/compte">{{ compte_lien }}</a></p>
+</section>
+
+{% if part %}
+<div class="jauge {{ part_classe }}">
+  <div class="jauge-texte">{{ part }} % des revenus dépensés</div>
+  <div class="fond"><div style="width: {{ part_largeur }}%"></div></div>
+</div>
+{% endif %}
+
+<form method="post" action="/ajouter" class="ajout">
+  <h2>Ajouter</h2>
+  {% if erreur %}<p class="erreur">{{ erreur }}</p>{% endif %}
+  <div class="choix">
+    <label><input type="radio" name="nature" value="depense" checked><span>Dépense</span></label>
+    <label><input type="radio" name="nature" value="revenu"><span>Salaire / revenu</span></label>
+  </div>
+  <input name="montant" inputmode="decimal" placeholder="Montant en €" required autocomplete="off">
+  <input name="libelle" placeholder="Libellé (loyer, supermarché…)" maxlength="80" autocomplete="off">
+  <div class="deux">
+    <input name="categorie" list="categories" placeholder="Catégorie" maxlength="40" autocomplete="off">
+    <input type="date" name="date" value="{{ date_defaut }}">
+  </div>
+  {% include "categories.html" %}
+  <button>Ajouter</button>
+</form>
+
+<form method="post" action="/importer" enctype="multipart/form-data" class="ajout">
+  <h2>Importer un relevé de compte</h2>
+  <p class="aide">Le PDF téléchargé sur le site de ta banque : ses opérations sont lues, tu vérifies, puis tout est enregistré d'un coup.</p>
+  <input type="file" name="releve" accept=".pdf,application/pdf" required>
+  <button>Lire le relevé</button>
+</form>
+
+{% if categories %}
+<section>
+  <h2>Dépenses par catégorie</h2>
+  <ul class="categories">
+  {% for nom, montant, pct in categories %}
+    <li>
+      <div class="ligne"><span>{{ nom }}</span><span>{{ montant }} · {{ pct }} %</span></div>
+      <div class="fond"><div style="width: {{ pct }}%"></div></div>
+    </li>
+  {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+<section>
+  <h2>Opérations</h2>
+  {% if operations %}
+  <ul class="operations">
+  {% for code, jour, nature, categorie, libelle, montant in operations %}
+    <li class="{{ nature }}">
+      <div class="texte"><strong>{{ libelle }}</strong><small>{{ jour }} · {{ categorie }}</small></div>
+      <div class="montant">{{ montant }}</div>
+      <form method="post" action="/supprimer/{{ code }}" onsubmit="return confirm('Supprimer cette opération ?')">
+        <input type="hidden" name="mois" value="{{ mois }}">
+        <button class="supprimer" aria-label="Supprimer">×</button>
+      </form>
+    </li>
+  {% endfor %}
+  </ul>
+  {% else %}
+  <p class="vide">Aucune opération en {{ mois_nom }}.</p>
+  {% endif %}
+</section>
+
+<p class="total"><a href="/bilan?annee={{ annee }}">Bilan de l'année {{ annee }} ›</a></p>
+{% endblock %}

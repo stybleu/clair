@@ -11,6 +11,29 @@ if [ -n "$DOSSIER" ]; then
     mkdir -p "$DOSSIER" && DOSSIER="$(cd "$DOSSIER" && pwd)" || exit 1
 fi
 
+# V0.82.3 : l'appli Clair Studio lance le Studio elle-meme en demandant a Termux (RUN_COMMAND) ; Termux
+# ne l'accepte que si ~/.termux/termux.properties contient allow-external-apps = true. On l'y met une fois.
+if [ -n "${TERMUX_VERSION:-}" ] || [ -d /data/data/com.termux/files/home ]; then
+    PROPRIETES="$HOME/.termux/termux.properties"
+    if ! grep -qs '^[[:space:]]*allow-external-apps[[:space:]]*=[[:space:]]*true' "$PROPRIETES"; then
+        mkdir -p "$HOME/.termux"
+        [ -f "$PROPRIETES" ] && sed -i '/^[[:space:]#]*allow-external-apps/d' "$PROPRIETES"
+        echo "allow-external-apps = true" >> "$PROPRIETES"
+        command -v termux-reload-settings > /dev/null 2>&1 && termux-reload-settings > /dev/null 2>&1
+    fi
+    # Le Termux du Play Store ne recoit aucune commande d'une autre appli : le raccourci « Clair Studio » de
+    # Termux (ecran d'accueil : Widgets, Termux) lance ce script, qui ouvre ensuite l'appli.
+    RACCOURCI="$HOME/.shortcuts/Clair Studio"
+    TEXTE="#!${PREFIX:-/data/data/com.termux/files/usr}/bin/sh
+# Clair Studio : lance le Studio, qui ouvre l'appli (cree par studio.sh)
+exec sh \"$ICI/studio.sh\""
+    if [ "$(cat "$RACCOURCI" 2> /dev/null)" != "$TEXTE" ]; then
+        mkdir -p "$HOME/.shortcuts/icons" && chmod 700 "$HOME/.shortcuts" &&
+            printf '%s\n' "$TEXTE" > "$RACCOURCI" && chmod 700 "$RACCOURCI" &&
+            cp -f "$ICI/raccourci.png" "$HOME/.shortcuts/icons/Clair Studio.png" 2> /dev/null
+    fi
+fi
+
 # Clair lui-meme : absent, ou plus ancien qu'un de ses fichiers sources
 a_jour() {
     [ -x "$CLAIR" ] || return 1

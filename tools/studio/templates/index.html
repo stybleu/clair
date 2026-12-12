@@ -168,6 +168,17 @@ try {
   <div class="figure-corps" id="figure-corps"></div>
 </div>
 
+<!-- V0.82.1 : la fenetre d'un programme gui (son adresse vient de sa sortie : ESC[clair:gui adresse]) -->
+<div class="fenetre fenetre-gui" id="fenetre-gui" hidden>
+  <div class="console-tete">
+    <span class="figure-titre">Fenêtre du programme <span id="gui-info" class="discret"></span></span>
+    <span class="boutons">
+      <button id="b-fermer-gui" class="icone petit" aria-label="Fermer la fenêtre">✕</button>
+    </span>
+  </div>
+  <iframe id="gui-cadre" title="Fenêtre du programme" allow="fullscreen"></iframe>
+</div>
+
 <div class="fenetre" id="fenetre-c" hidden>
   <div class="console-tete"><span id="titre-c">Le C</span><button id="b-fermer-c" class="icone petit" aria-label="Fermer">✕</button></div>
   <pre id="texte-c"></pre>

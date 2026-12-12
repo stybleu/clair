@@ -219,3 +219,9 @@ def clock() -> float {
 def sleep(seconds: float) -> int {
     return __os_sleep(seconds)
 }
+
+// V0.79: the date and the hour of the phone, written like time.strftime of Python:
+// os.strftime("%d/%m/%Y %H:%M") gives "08/12/2026 10:57"; t: seconds since 1970 (os.time()), now when it is not given
+def strftime(format: string, t: float = -1.0) -> string {
+    return __os_strftime(format, t)
+}

@@ -1,0 +1,2 @@
+{% for nom, age, n in gens %}<p>{{ nom }} : {{ age }} ({{ n }}){%for l in titre%} [{{ l }} {{ nom }}]{% endfor %}</p>
+{% endfor %}{% for ligne in gens %}<pre>{{ ligne }}</pre>{% endfor %}

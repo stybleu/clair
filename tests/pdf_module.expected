@@ -1,0 +1,135 @@
+=== tests/pdf/releve.pdf : 2 page(s)
+--- page 1
+BANQUE EXEMPLE - Relevé de compte
+Compte courant n° 00012345678 - M. JEAN DUPONT
+Période du 01/12/2026 au 31/12/2026
+
+Date     Valeur     Libellé                                       Débit        Crédit
+01/12    01/12      SOLDE PRECEDENT AU 30/11/2026                             1 234,56
+01/12    01/12      VIR SEPA SALAIRE ACME SARL                                1 850,00
+03/12    03/12      PRLV SEPA LOYER SCI LES TILLEULS             650,00
+05/12    04/12      CB CARREFOUR MARKET 04/12                     87,45
+06/12    05/12      CB TOTALENERGIES STATION                      42,50
+08/12    08/12      PRLV SEPA EDF CLIENTS PARTICULIERS            78,30
+10/12    10/12      PRLV FREE MOBILE                              15,99
+12/12    12/12      VIR CAF ALLOCATIONS                                        120,00
+15/12    14/12      CB PHARMACIE DU CENTRE                        12,80
+20/12    19/12      RETRAIT DAB 19/12 VILLENEUVE                  40,00
+23/12    22/12      CB LECLERC 22/12 VILLENEUVE                1 102,37
+
+                    TOTAL DES OPERATIONS                       2 029,41       1 970,00
+                    NOUVEAU SOLDE AU 31/12/2026                               1 175,15
+Document a conserver - Banque Exemple SA
+--- page 2
+Page 2 : informations - Œuvre, été, à côté, ½ €
+=== tests/pdf/releve_solde.pdf : 2 page(s)
+--- page 1
+Date         Nature de l'opération                         Débit         Crédit          Solde
+28.12.26     VIREMENT RECU EMPLOYEUR                                  2 300,00         3 120,45
+29.12.26     PRELEVEMENT MAAF ASSURANCES                  45,90                        3 074,55
+30.12.26     CARTE 29/12 LIDL VILLENEUVE                  63,12                        3 011,43
+
+Relevé du 28.12.2026 au 03.01.2027 - page 1
+--- page 2
+Date         Nature de l'opération                         Débit         Crédit          Solde
+02.01.27     PRLV LOYER JANVIER                          690,00                        2 321,43
+03.01.27     CARTE 02/01 NETFLIX.COM                      13,49                        2 307,94
+
+Relevé du 28.12.2026 au 03.01.2027 - page 2
+=== tests/pdf/releve_signe.pdf : 1 page(s)
+--- page 1
+Date          Libellé                                                     Montant (EUR)
+01/10/2026    SALAIRE OCTOBRE                                                 +1 750,00
+02/10/2026    ACHAT CB AUCHAN                                                    -56,30
+05/10/2026    PAIEMENT SNCF                                                      -24,00
+07/10/2026    REMBOURSEMENT CPAM                                                 +18,40
+09/10/2026    PRLV DGFIP IMPOT                                                  -120,00
+=== tests/pdf/chrome.pdf : 1 page(s)
+--- page 1
+Crédit Exemple — Relevé de compte
+Période du 01/11/2026 au 30/11/2026 · Compte chèques
+
+      Date                                Libellé de l'opération                             Débit       Crédit
+ 02/11/2026      VIREMENT SALAIRE NOVEMBRE — SOCIÉTÉ ŒUVRE & FILS                                      2 105,33
+ 04/11/2026      PRÉLÈVEMENT LOYER AGENCE IMMO                                              720,00
+ 07/11/2026      PAIEMENT CB INTERMARCHÉ 06/11                                              134,62
+ 15/11/2026      PAIEMENT CB SNCF CONNECT                                                    38,00
+ 28/11/2026      REMBOURSEMENT SÉCURITÉ SOCIALE                                                           17,50
+
+Les « guillemets », l'apostrophe ’ et les ligatures fi fl ffi : efficace, flûte.
+=== tests/pdf/filtres.pdf : 3 page(s)
+--- page 1
+Filtre ASCII85 : bonjour été
+Kerning avecTJ
+
+ligne un
+ligne deux
+ligne trois
+ligne quatre
+
+Etire espace mots                    Dans un formulaire
+
+Hé
+--- page 2
+Page LZW : une ligne assez longue pour que le dictionnaire grandisse
+--- page 3
+Page hexa et RunLength
+=== tests/pdf/tourne.pdf : 2 page(s)
+--- page 1
+BANQUE EXEMPLE - Relevé de compte
+Compte courant n° 00012345678 - M. JEAN DUPONT
+Période du 01/12/2026 au 31/12/2026
+
+Date     Valeur     Libellé                                       Débit        Crédit
+01/12    01/12      SOLDE PRECEDENT AU 30/11/2026                             1 234,56
+01/12    01/12      VIR SEPA SALAIRE ACME SARL                                1 850,00
+03/12    03/12      PRLV SEPA LOYER SCI LES TILLEULS             650,00
+05/12    04/12      CB CARREFOUR MARKET 04/12                     87,45
+06/12    05/12      CB TOTALENERGIES STATION                      42,50
+08/12    08/12      PRLV SEPA EDF CLIENTS PARTICULIERS            78,30
+10/12    10/12      PRLV FREE MOBILE                              15,99
+12/12    12/12      VIR CAF ALLOCATIONS                                        120,00
+15/12    14/12      CB PHARMACIE DU CENTRE                        12,80
+20/12    19/12      RETRAIT DAB 19/12 VILLENEUVE                  40,00
+23/12    22/12      CB LECLERC 22/12 VILLENEUVE                1 102,37
+
+                    TOTAL DES OPERATIONS                       2 029,41       1 970,00
+                    NOUVEAU SOLDE AU 31/12/2026                               1 175,15
+Document a conserver - Banque Exemple SA
+--- page 2
+Page 2 : informations - Œuvre, été, à côté, ½ €
+rc4_40 : True
+rc4_128 : True
+aes128 : True
+aes256 : True
+objstm_aes256 : True
+xref_casse : True
+lignes CB : 4
+0 this PDF is protected by a password: Clair cannot open it
+0 tests/pdf/pas_un_pdf.pdf is not a PDF
+0 cannot read tests/pdf/nexiste_pas.pdf: No such file or directory
+[]
+=== tests/pdf/releve.pdf : 2 page(s)
+--- page 1
+BANQUE EXEMPLE - Relevé de compte
+Compte courant n° 00012345678 - M. JEAN DUPONT
+Période du 01/12/2026 au 31/12/2026
+
+Date     Valeur     Libellé                                       Débit        Crédit
+01/12    01/12      SOLDE PRECEDENT AU 30/11/2026                             1 234,56
+01/12    01/12      VIR SEPA SALAIRE ACME SARL                                1 850,00
+03/12    03/12      PRLV SEPA LOYER SCI LES TILLEULS             650,00
+05/12    04/12      CB CARREFOUR MARKET 04/12                     87,45
+06/12    05/12      CB TOTALENERGIES STATION                      42,50
+08/12    08/12      PRLV SEPA EDF CLIENTS PARTICULIERS            78,30
+10/12    10/12      PRLV FREE MOBILE                              15,99
+12/12    12/12      VIR CAF ALLOCATIONS                                        120,00
+15/12    14/12      CB PHARMACIE DU CENTRE                        12,80
+20/12    19/12      RETRAIT DAB 19/12 VILLENEUVE                  40,00
+23/12    22/12      CB LECLERC 22/12 VILLENEUVE                1 102,37
+
+                    TOTAL DES OPERATIONS                       2 029,41       1 970,00
+                    NOUVEAU SOLDE AU 31/12/2026                               1 175,15
+Document a conserver - Banque Exemple SA
+--- page 2
+Page 2 : informations - Œuvre, été, à côté, ½ €

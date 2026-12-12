@@ -76,6 +76,7 @@ typedef enum {
     TOKEN_FROM,
     TOKEN_AS,
     TOKEN_AT,               /* V0.55: @web.route(...) before a def */
+    TOKEN_FSTRING,   /* V0.81: f"...{x}...": the text between the quotes */
     TOKEN_ERROR
 } TokenKind;
 

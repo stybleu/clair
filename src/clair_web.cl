@@ -187,6 +187,51 @@ def lines(name: string) -> list[string] {
     return out
 }
 
+// V0.79: lines cut at their tabs, for {% for a, b, c in name %} and for data/
+// one line: the values joined by tabs (a tab or a line break inside a value becomes a space)
+def row(values: list[string]) -> string {
+    let out: string = ""
+    for i, v in enumerate(values) {
+        if i > 0 {
+            out = out + "\t"
+        }
+        out = out + v.replace("\t", " ").replace("\r", " ").replace("\n", " ")
+    }
+    return out
+}
+
+// the lines of a table, one after the other: web.page("p.html", {"gens": web.table(gens)})
+def table(rows: list[list[string]]) -> string {
+    let out: string = ""
+    for r in rows {
+        out = out + row(r) + "\n"
+    }
+    return out
+}
+
+// data/name: adds a line of values, read back by web.rows(name)
+def add_row(name: string, values: list[string]) -> int {
+    __web_data(2, name, row(values))
+    return 0
+}
+
+// data/name: its lines, each cut at its tabs ([] when there is none)
+def rows(name: string) -> list[list[string]] {
+    let out: list[list[string]] = []
+    for l in split(__web_data(0, name, ""), "\n") {
+        if l != "" {
+            out.append(l.split("\t"))
+        }
+    }
+    return out
+}
+
+// data/name: all its lines replaced by these (to change or remove a line)
+def save_rows(name: string, rows: list[list[string]]) -> int {
+    __web_data(1, name, table(rows))
+    return 0
+}
+
 // a file sent by a form (req.files["photo"]) kept as path: 1, or 0 when none was sent
 def keep(sent: string, path: string) -> int {
     return __web_keep(sent, path)

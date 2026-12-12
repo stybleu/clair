@@ -45,7 +45,13 @@ typedef enum {
     AST_LAMBDA,         /* V0.75: lambda x, y: expr ; children: the parameters (AST_PARAM, no type), then expr;
                            the semantic pass turns it into a function of the program and a value @fn:name */
     AST_KWARG,          /* V0.75: key=f in a call (sorted, sort, min, max) ; text: the name ; child: the value */
-    AST_TUPLE           /* V0.76: (a, b), return a, b ; children: the elements */
+    AST_TUPLE,          /* V0.76: (a, b), return a, b ; children: the elements */
+    AST_TRY,            /* V0.80: try { } except ... { } else { } finally { } ; children: the block, then the AST_EXCEPT */
+    AST_EXCEPT,         /* V0.80: one part after the try: type_name "A,B" (the errors caught), NULL (all of them),
+                           "@else" or "@finally" ; text: the name of the error (except ValueError as e) or NULL ;
+                           child: the block */
+    AST_RAISE           /* V0.80: raise ValueError("...") ; text: the error (NULL: raise alone, in an except) ;
+                           child: the message, if written */
 } AstKind;
 
 typedef struct AstNode {

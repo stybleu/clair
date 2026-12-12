@@ -25,6 +25,7 @@
         <flag name="fontScale" value="0x40000000" />
     </attr>
     <attr name="drawable" format="reference" />
+    <attr name="excludeFromRecents" format="boolean" />
     <attr name="exported" format="boolean" />
     <attr name="fillColor" format="color" />
     <attr name="height" format="dimension" />
@@ -50,6 +51,7 @@
         <enum name="square" value="2" />
     </attr>
     <attr name="strokeWidth" format="float" />
+    <attr name="taskAffinity" format="string" />
     <attr name="targetSdkVersion" format="string|integer" />
     <attr name="theme" format="reference" />
     <attr name="usesCleartextTraffic" format="boolean" />
@@ -78,6 +80,7 @@
     <public type="attr" name="colorAccent" id="0x01010435" />
     <public type="attr" name="configChanges" id="0x0101001f" />
     <public type="attr" name="drawable" id="0x01010199" />
+    <public type="attr" name="excludeFromRecents" id="0x01010017" />
     <public type="attr" name="exported" id="0x01010010" />
     <public type="attr" name="fillColor" id="0x01010404" />
     <public type="attr" name="height" id="0x01010155" />
@@ -93,6 +96,7 @@
     <public type="attr" name="strokeColor" id="0x01010406" />
     <public type="attr" name="strokeLineCap" id="0x0101040b" />
     <public type="attr" name="strokeWidth" id="0x01010407" />
+    <public type="attr" name="taskAffinity" id="0x01010012" />
     <public type="attr" name="targetSdkVersion" id="0x01010270" />
     <public type="attr" name="theme" id="0x01010000" />
     <public type="attr" name="usesCleartextTraffic" id="0x010104ec" />

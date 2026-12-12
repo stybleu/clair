@@ -17,6 +17,7 @@ add_executable(clair
     src/codegen_c.c
     src/web.c
     src/testing.c
+    src/console.c
 )
 target_compile_options(clair PRIVATE -Wall -Wextra -Wpedantic)
 
@@ -125,6 +126,58 @@ add_custom_command(
     COMMENT "Embedding the module requests (C part)")
 target_sources(clair PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/clair_json_module.h ${CMAKE_CURRENT_BINARY_DIR}/clair_json_runtime.h
                              ${CMAKE_CURRENT_BINARY_DIR}/clair_requests_module.h ${CMAKE_CURRENT_BINARY_DIR}/clair_requests_runtime.h)
+
+# V0.80: try / except / finally and raise (copied into the programs that use them)
+add_custom_command(
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/clair_try_prelude.h
+    COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_CURRENT_SOURCE_DIR}
+            "-DIN=clair_try_prelude.c" -DNAME=clair_try_prelude_text
+            -DOUT=${CMAKE_CURRENT_BINARY_DIR}/clair_try_prelude.h
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_file.cmake
+    DEPENDS src/clair_try_prelude.c tools/embed_file.cmake
+    COMMENT "Embedding try / except")
+target_sources(clair PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/clair_try_prelude.h)
+
+# V0.82: the page of the browser that shows the window of the module gui
+add_custom_command(
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/clair_gui_page.h
+    COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_CURRENT_SOURCE_DIR}
+            "-DIN=clair_gui_page.html" -DNAME=clair_gui_page_text -DRAW=1
+            -DOUT=${CMAKE_CURRENT_BINARY_DIR}/clair_gui_page.h
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_file.cmake
+    DEPENDS src/clair_gui_page.html tools/embed_file.cmake
+    COMMENT "Embedding the page of the gui window")
+target_sources(clair PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/clair_gui_page.h)
+
+# V0.81: f-strings and format(), the format mini-language of Python (also read by the compiler)
+add_custom_command(
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/clair_fmt_runtime.h
+    COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_CURRENT_SOURCE_DIR}
+            "-DIN=clair_fmt_rt.c" -DNAME=clair_fmt_runtime_text
+            -DOUT=${CMAKE_CURRENT_BINARY_DIR}/clair_fmt_runtime.h
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_file.cmake
+    DEPENDS src/clair_fmt_rt.c tools/embed_file.cmake
+    COMMENT "Embedding the f-strings")
+target_sources(clair PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/clair_fmt_runtime.h)
+
+# V0.79.1: the module pdf, the same way
+add_custom_command(
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/clair_pdf_module.h
+    COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_CURRENT_SOURCE_DIR} -DRAW=1
+            "-DIN=clair_pdf.cl" -DNAME=clair_pdf_module_text
+            -DOUT=${CMAKE_CURRENT_BINARY_DIR}/clair_pdf_module.h
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_file.cmake
+    DEPENDS src/clair_pdf.cl tools/embed_file.cmake
+    COMMENT "Embedding the module pdf")
+add_custom_command(
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/clair_pdf_runtime.h
+    COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_CURRENT_SOURCE_DIR}
+            "-DIN=clair_pdf_rt.c" -DNAME=clair_pdf_runtime_text
+            -DOUT=${CMAKE_CURRENT_BINARY_DIR}/clair_pdf_runtime.h
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_file.cmake
+    DEPENDS src/clair_pdf_rt.c tools/embed_file.cmake
+    COMMENT "Embedding the module pdf (C part)")
+target_sources(clair PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/clair_pdf_module.h ${CMAKE_CURRENT_BINARY_DIR}/clair_pdf_runtime.h)
 
 # V0.72: the methods of a text and the texts counted in characters (C part)
 add_custom_command(

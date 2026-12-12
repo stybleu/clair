@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% block titre %}Bilan {{ annee }}{% endblock %}
+{% block contenu %}
+<nav class="mois">
+  <a href="/bilan?annee={{ avant }}" aria-label="Année précédente">‹</a>
+  <h1>Bilan {{ annee }}</h1>
+  <a href="/bilan?annee={{ apres }}" aria-label="Année suivante">›</a>
+</nav>
+<p class="centre"><a href="/">Revenir au budget</a></p>
+{% if vide %}
+<section><p class="vide">Aucune opération en {{ annee }}.</p></section>
+{% else %}
+<section class="resume">
+  <div class="carte"><span>Revenus</span><strong class="revenu">{{ revenus }}</strong></div>
+  <div class="carte"><span>Dépenses</span><strong class="depense">{{ depenses }}</strong></div>
+  <div class="carte reste {{ epargne_classe }}"><span>Épargne de l'année</span><strong>{{ epargne }}</strong>{% if taux %}<small>{{ taux }}</small>{% endif %}</div>
+</section>
+
+<section>
+  <h2>Chaque mois</h2>
+  <div class="barres">
+  {% for lien, lettre, h_rev, h_dep, titre in barres %}
+    <a href="{{ lien }}" title="{{ titre }}" aria-label="{{ titre }}">
+      <span class="colonne"><span class="b-rev" style="height: {{ h_rev }}%"></span><span class="b-dep" style="height: {{ h_dep }}%"></span></span>
+      <span class="lettre">{{ lettre }}</span>
+    </a>
+  {% endfor %}
+  </div>
+  <p class="legende"><span class="pastille rev"></span> revenus <span class="pastille dep"></span> dépenses</p>
+</section>
+
+<section>
+  <h2>Le solde du compte, fin de mois</h2>
+  {{ courbe|safe }}
+  <p class="legende">{{ debut_annee }} · {{ derniere_fin }}</p>
+</section>
+
+<section>
+  <table class="tableau">
+    <thead><tr><th>Mois</th><th>Revenus</th><th>Dépenses</th><th>Reste</th><th>Fin</th></tr></thead>
+    <tbody>
+    {% for lien, nom, rev, dep, reste, classe, fin in mois %}
+      <tr><td><a href="{{ lien }}">{{ nom }}</a></td><td>{{ rev }}</td><td>{{ dep }}</td><td class="{{ classe }}">{{ reste }}</td><td>{{ fin }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+{% if categories %}
+<section>
+  <h2>Dépenses par catégorie</h2>
+  <p class="aide">En moyenne, {{ moyenne }} {{ par_mois }}.</p>
+  <ul class="categories">
+  {% for nom, total, moyenne_cat, pct in categories %}
+    <li>
+      <div class="ligne"><span>{{ nom }}</span><span>{{ total }} · {{ moyenne_cat }}/mois</span></div>
+      <div class="fond"><div style="width: {{ pct }}%"></div></div>
+    </li>
+  {% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% endif %}
+{% endblock %}
