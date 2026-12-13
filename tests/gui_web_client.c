@@ -76,7 +76,8 @@ int main(int argc, char **argv) {
     size_t n;
     if (s < 0 || requete(s, "GET", "", NULL, 0, &corps, &n) != 200 || !strstr((char *)corps, "<canvas")) { fprintf(out, "pas de page\n"); return 1; }
     free(corps);
-    long images = 0, rectangles = 0, triangles = 0, champs = 0, lectures = 0, chargees = 0;
+    long images = 0, rectangles = 0, triangles = 0, champs = 0, lectures = 0, chargees = 0, grilles = 0;
+    char grille[80] = "";                              /* V0.85 : la premiere image de w.pixels() */
     char titre[200] = "";
     const char *evs = getenv("GUI_CLIENT_EVENTS");
     for (long tour = 0;; tour++) {
@@ -136,13 +137,25 @@ int main(int argc, char **argv) {
                     break;
                 }
                 case 14:
-                    fprintf(out, "titre %s\nimages %ld, rectangles > 0 : %d, triangles > 0 : %d, champs %ld, lectures %ld, images chargees %ld\nfin du programme\n",
+                    fprintf(out, "titre %s\nimages %ld, rectangles > 0 : %d, triangles > 0 : %d, champs %ld, lectures %ld, images chargees %ld\n",
                             titre, images, rectangles > 0, triangles > 0, champs, lectures, chargees);
+                    if (grilles) fprintf(out, "grilles de pixels %ld, la premiere : %s\n", grilles, grille);
+                    fprintf(out, "fin du programme\n");
                     fclose(out);
                     return 0;
                 case 15: images++; suite = 1; break;
                 case 16: fprintf(out, "une autre page\n"); return 1;
                 case 17: champs++; i += 4 + 8 + 16 + (size_t)u32(corps + i + 4) * u32(corps + i + 8); break;
+                case 18: {                                     /* V0.85 : w.pixels() : nx ny x y w h, puis les couleurs */
+                    uint32_t nx = u32(corps + i), ny = u32(corps + i + 4);
+                    const unsigned char *c = corps + i + 24;
+                    if (!grilles && i + 24 + 4 * (size_t)nx * ny <= n)
+                        snprintf(grille, sizeof(grille), "%u x %u, %u,%u,%u,%u puis %u,%u,%u", nx, ny, c[0], c[1], c[2], c[3],
+                                 c[4 * ((size_t)nx * ny - 1)], c[4 * ((size_t)nx * ny - 1) + 1], c[4 * ((size_t)nx * ny - 1) + 2]);
+                    grilles++;
+                    i += 24 + 4 * (size_t)nx * ny;
+                    break;
+                }
                 default: fprintf(out, "commande inconnue %u\n", op); return 1;
             }
         }

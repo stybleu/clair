@@ -12258,7 +12258,7 @@ int codegen_c_file(const AstNode *program, const char *path) {
     }
 
     int uses_matrix = node_uses_matrix(program);
-    if (uses_matrix) {
+    if (uses_matrix || uses_gui) {                  /* V0.85: the module gui draws matrices (w.pixels) */
         fputs(
             "/* A matrix is one contiguous row-major block, like hand-written C. */\n"
             "typedef struct ClairMatrixObj { void *data; int64_t rows; int64_t cols; struct ClairMatrixObj *next; } ClairMatrixObj;\n"

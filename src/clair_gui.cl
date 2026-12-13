@@ -166,6 +166,15 @@ Class Window {
         return __gui_polygon(xs, ys, 0)
     }
 
+    // V0.85: a whole picture at once. img[y][x] is the color 0xRRGGBB of the cell x, y; the matrix fills
+    // the rectangle x, y, w, h, each cell a sharp square (falling sand, a picture computed by the program)
+    //     let img: matrix[u32] = matrix(300, 400)
+    //     img[10][20] = 0xE6C86E
+    //     w.pixels(img, 0.0, 0.0, float(w.width()), float(w.height()))
+    def pixels(img: matrix[u32], x: float, y: float, w: float, h: float) -> int {
+        return __gui_pixels(img, x, y, w, h)
+    }
+
     // V0.82: a grid of nx * ny values (row after row) in the rectangle x, y, w, h: each value, from 0
     // to 1, says how much of the color covers its cell (pheromones, heat...)
     def field(values: list[float], nx: int, ny: int, x: float, y: float, w: float, h: float, c: Color) -> int {

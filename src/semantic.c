@@ -1490,6 +1490,7 @@ static int check_module_call(Semantic *s, AstNode *n) {
         { "__gui_triangle", 6, { "float", "float", "float", "float", "float", "float" }, "int" },
         { "__gui_polygon", 3, { "list[float]", "list[float]", "int" }, "int" },
         { "__gui_field", 7, { "list[float]", "int", "int", "float", "float", "float", "float" }, "int" },      /* V0.82 */
+        { "__gui_pixels", 5, { "matrix[u32]", "float", "float", "float", "float" }, "int" },                  /* V0.85 */
         { "__gui_text", 4, { "string", "float", "float", "float" }, "int" },
         { "__gui_text_width", 2, { "string", "float" }, "float" },
         { "__gui_image_load", 1, { "string" }, "int" },

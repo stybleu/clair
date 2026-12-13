@@ -15,6 +15,9 @@ def main() -> int {
     let espaces = 0
     let texte = ""
     let grille: list[float] = [0.0, 0.5, 1.0, 0.25]
+    let couleurs: matrix[u32] = matrix(2, 3)             // V0.85 : w.pixels(), 3 x 2 cases
+    couleurs[0][0] = 0xFF8000
+    couleurs[1][2] = 0x0000FF
     let photos: list[Image] = []
     while w.running() {
         for i in range(w.event_count()) {
@@ -37,6 +40,7 @@ def main() -> int {
         w.lines([120.0, 140.0, 160.0], [100.0, 90.0, 100.0], gui.color("ciel"))
         w.point(3.0, 3.0, gui.color("blanc"))
         w.field(grille, 2, 2, 200.0, 10.0, 40.0, 40.0, gui.color("vert"))
+        w.pixels(couleurs, 250.0, 10.0, 30.0, 20.0)
         w.text("Été", 150.0, 10.0, 16.0, gui.color("blanc"))
         if w.button("OK", 10.0, 80.0, 60.0, 30.0) {
             clics += 1

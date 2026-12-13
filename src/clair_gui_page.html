@@ -33,6 +33,7 @@ const images = new Map();
 let W = 0, H = 0, remplir = 0, couleur = "rgba(0,0,0,1)", rgb = "rgb(0,0,0)";
 let evenements = [], bonjour = true, fini = false, pleinEssaye = false;
 let champ = null;
+let grille = null;                                  // V0.85 : les images de w.pixels()
 
 function dire(texte) { mot.textContent = texte; mot.style.display = texte ? "block" : "none"; }
 // V0.82.1 : dans l'appli Clair Studio (activite Fenetre), la fenetre se ferme a la fin du programme
@@ -242,6 +243,22 @@ async function dessiner(dv) {
         champ.c.putImageData(champ.data, 0, 0);
         ctx.imageSmoothingEnabled = true;
         ctx.drawImage(champ, x, y, w, h);
+        break;
+      }
+      case 18: {                                     // une image de couleurs, chaque case un carre net
+        const nx = u(), ny = u(), x = f(), y = f(), w = f(), h = f();
+        if (!grille || grille.width !== nx || grille.height !== ny) {
+          grille = document.createElement("canvas");
+          grille.width = nx;
+          grille.height = ny;
+          grille.c = grille.getContext("2d");
+        }
+        grille.c.putImageData(new ImageData(new Uint8ClampedArray(dv.buffer, dv.byteOffset + p, nx * ny * 4), nx, ny), 0, 0);
+        p += nx * ny * 4;
+        const lisse = ctx.imageSmoothingEnabled;
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(grille, x, y, w, h);
+        ctx.imageSmoothingEnabled = lisse;
         break;
       }
       default:

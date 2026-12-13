@@ -24,7 +24,10 @@
 
 typedef struct ClairListObj { void *data; size_t len; size_t capacity; size_t elem_size; } ClairListObj;
 typedef ClairListObj *ClairList;
+typedef struct ClairMatrixObj { void *data; int64_t rows; int64_t cols; struct ClairMatrixObj *next; } ClairMatrixObj;
+typedef ClairMatrixObj *ClairMatrix;
 static void *clair_rt_arena_alloc(size_t n) { return malloc(n); }
+static const char clair_web_page[] = "<!doctype html>";   /* V0.82 : la page du navigateur, que le compilateur ecrit avant le runtime */
 
 #include "../src/clair_gui_rt.c"
 
@@ -69,6 +72,9 @@ SAME(CLAIR_SDL_EVENT_MOUSE_BUTTON_UP, SDL_EVENT_MOUSE_BUTTON_UP);
 SAME(CLAIR_SDL_EVENT_MOUSE_WHEEL, SDL_EVENT_MOUSE_WHEEL);
 SAME(CLAIR_SDL_MOUSEWHEEL_FLIPPED, SDL_MOUSEWHEEL_FLIPPED);
 SAME(CLAIR_SDL_SCANCODES, SDL_SCANCODE_COUNT);
+SAME(CLAIR_SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_XRGB8888);
+SAME(CLAIR_SDL_TEXTUREACCESS_STREAMING, SDL_TEXTUREACCESS_STREAMING);
+SAME(CLAIR_SDL_SCALEMODE_NEAREST, SDL_SCALEMODE_NEAREST);
 SAME(44, SDL_SCANCODE_SPACE);
 SAME(41, SDL_SCANCODE_ESCAPE);
 SAME(20, SDL_SCANCODE_Q);

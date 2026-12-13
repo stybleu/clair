@@ -1376,6 +1376,13 @@ grep -q '^  réseau (seuil [0-9]* %) *: réussite [0-9]* %, pluies annoncées [0
 [ -s build/meteo_test/plot_4.svg ] || meteo_echec "pluie.cl : figures"
 printf '%s\n' 'exemples/meteo : OK -> lorenz (effet papillon, RK4, points fixes), chaleur (conservation, animation), pluie (deux lieux alignes, direction du vent, reseau de neurones, gradient, seuil choisi, scores, figures)'
 
+# V0.85 : le premier essai de sable (exemples/sable) : les tests de sa physique, puis il compile en entier
+sable_echec() { printf '%s\n' "exemples/sable : ECHEC -> $1" >&2; exit 1; }
+./build/clair --test exemples/sable/sable.cl -o build/test_sable > /dev/null 2>&1 || sable_echec "sable.cl ne compile pas avec --test"
+./build/test_sable > build/sable_tests.txt 2>&1 || { tail -n 8 build/sable_tests.txt >&2; sable_echec "les tests de sable.cl"; }
+./build/clair exemples/sable/sable.cl -o build/sable > /dev/null 2>&1 || sable_echec "sable.cl ne compile pas"
+printf '%s\n' 'exemples/sable : OK -> un grain tombe, un tas sans rien perdre, l eau a plat, le sable sous l eau, un mur, les couleurs'
+
 # V0.64 : un grand dictionnaire trouve chaque cle d'un coup (avant : une recherche cle par cle)
 ./build/clair tests/dict_grand.cl -o build/test_dict_grand
 timeout 60 ./build/test_dict_grand > build/dict_grand.out || { printf '%s\n' 'dict_grand.cl : ECHEC (trop lent ou erreur)' >&2; exit 1; }
@@ -1460,6 +1467,17 @@ cmp -s build/gui_web_test/client.out tests/gui_web_client.expected || { diff tes
 awk -F'[ ,]+' '{ if ($2 != 1576 || $4 != 8 || $6 < 100 || $8 < 1) exit 1 }' build/gui_web_test/fourmis.out || gui_echec fourmis.cl "$(cat build/gui_web_test/fourmis.out)"
 grep -q 'fin du programme' build/gui_web_test/fourmis_client.out || gui_echec fourmis.cl "$(cat build/gui_web_test/fourmis_client.out)"
 printf '%s\n' "gui_web.cl : OK -> fenetre dans le navigateur : page, taille de la page, clic sur un bouton (et un clic rapide, appui et relachement dans la meme image), touche espace, texte tape, page tournee, pixels lus, copies PNG et BMP relues, images envoyees a la page ; fourmis.cl : $(cat build/gui_web_test/fourmis.out)"
+# V0.85 : le sable dans le navigateur (la page : tests/gui_web_client.c) : du sable, de l'eau et un mur, au doigt
+sable_gestes='5:d 200 100 1'
+for t in $(seq 6 25); do sable_gestes="$sable_gestes;$t:m $((200 + t)) 100"; done
+sable_gestes="$sable_gestes;26:u 225 100 1;30:d 120 790 1;31:u 120 790 1;35:d 100 300 1"
+for t in $(seq 36 50); do sable_gestes="$sable_gestes;$t:m $((100 + t)) 300"; done
+sable_gestes="$sable_gestes;51:u 150 300 1;55:d 200 790 1;56:u 200 790 1;60:d 50 600 1;61:m 350 600;62:u 350 600 1"
+(cd build/gui_web_test && CLAIR_GUI=navigateur CLAIR_GUI_FRAMES=150 GUI_CLIENT_OUT=sable_client.out GUI_CLIENT_EVENTS="$sable_gestes" \
+    CLAIR_GUI_OPEN='../gui_web_client "$1"' ../sable > sable.out 2> sable.err) || gui_echec sable.cl "$(tail -n 2 build/gui_web_test/sable.err)"
+awk -F'[ ,]+' '{ if ($2 < 100 || $4 < 100 || $6 < 100) exit 1 }' build/gui_web_test/sable.out || gui_echec sable.cl "$(cat build/gui_web_test/sable.out)"
+grep -q '^grilles de pixels 150, la premiere : 103 x 180, 10,10,18,255' build/gui_web_test/sable_client.out || gui_echec sable.cl "$(cat build/gui_web_test/sable_client.out)"
+printf '%s\n' "sable.cl : OK -> dans le navigateur, au doigt et avec les boutons : $(cat build/gui_web_test/sable.out) ; une image de 103 x 180 cases a chaque image (w.pixels)"
 # sur un ordinateur ou Chrome et Playwright sont la : le test de la fenetre de SDL3, dans un vrai Chrome
 if command -v node > /dev/null 2>&1 && [ -d "$(npm root -g 2>/dev/null)/playwright" ] && { [ -x /usr/bin/google-chrome ] || [ -x /usr/bin/chromium ]; }; then
     (cd build/gui_test && NODE_PATH="$(npm root -g)" CLAIR_GUI=navigateur CLAIR_GUI_FRAMES=4 CLAIR_GUI_EVENTS="$gui_evenements" \

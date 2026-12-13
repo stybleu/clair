@@ -15,6 +15,9 @@
  * In Termux the window goes to the app Termux:X11: without DISPLAY, the runtime uses :0,
  * starts the X server termux-x11 when it is not running, and brings the app to the front.
  *
+ * V0.85: w.pixels(img, x, y, w, h) draws a whole matrix[u32] of colors 0xRRGGBB at once, each cell a
+ * sharp square: with SDL3 one texture per grid size, refilled each frame; in the browser one command.
+ *
  * For the tests: CLAIR_GUI_FRAMES=n closes the window after n frames, CLAIR_GUI_SHOT=file.png
  * keeps the last frame, CLAIR_GUI_EVENTS="frame:kind:x:y[:more];..." adds mouse and key events
  * (kind: down, up, move, wheel, keydown, keyup), CLAIR_SDL3=none acts as if SDL3 were missing
@@ -46,7 +49,8 @@ enum {
     CLAIR_SDL_EVENT_QUIT = 0x100, CLAIR_SDL_EVENT_WINDOW_RESIZED = 0x206, CLAIR_SDL_EVENT_WINDOW_CLOSE_REQUESTED = 0x210,
     CLAIR_SDL_EVENT_KEY_DOWN = 0x300, CLAIR_SDL_EVENT_KEY_UP = 0x301, CLAIR_SDL_EVENT_TEXT_INPUT = 0x303,
     CLAIR_SDL_EVENT_MOUSE_MOTION = 0x400, CLAIR_SDL_EVENT_MOUSE_BUTTON_DOWN = 0x401, CLAIR_SDL_EVENT_MOUSE_BUTTON_UP = 0x402,
-    CLAIR_SDL_EVENT_MOUSE_WHEEL = 0x403, CLAIR_SDL_MOUSEWHEEL_FLIPPED = 1, CLAIR_SDL_SCANCODES = 512
+    CLAIR_SDL_EVENT_MOUSE_WHEEL = 0x403, CLAIR_SDL_MOUSEWHEEL_FLIPPED = 1, CLAIR_SDL_SCANCODES = 512,
+    CLAIR_SDL_PIXELFORMAT_XRGB8888 = 0x16161804, CLAIR_SDL_TEXTUREACCESS_STREAMING = 1, CLAIR_SDL_SCALEMODE_NEAREST = 0   /* V0.85 */
 };
 
 static struct {
@@ -92,6 +96,9 @@ static struct {
     bool (*SaveBMP)(ClairSdlSurface *, const char *);
     bool (*SavePNG)(ClairSdlSurface *, const char *);          /* SDL 3.4 */
     bool (*ReadSurfacePixel)(ClairSdlSurface *, int, int, uint8_t *, uint8_t *, uint8_t *, uint8_t *);
+    void *(*CreateTexture)(void *, uint32_t, int, int, int);          /* V0.85: w.pixels() */
+    bool (*UpdateTexture)(void *, const ClairSdlRect *, const void *, int);
+    bool (*SetTextureScaleMode)(void *, int);
 } clair_sdl;
 
 static bool clair_web_install(void);              /* V0.82: the window in the browser, below */
@@ -171,6 +178,9 @@ static bool clair_sdl_load(void) {
     CLAIR_SDL_SYM(SaveBMP, "SDL_SaveBMP", 1);
     CLAIR_SDL_SYM(SavePNG, "SDL_SavePNG", 0);
     CLAIR_SDL_SYM(ReadSurfacePixel, "SDL_ReadSurfacePixel", 1);
+    CLAIR_SDL_SYM(CreateTexture, "SDL_CreateTexture", 1);
+    CLAIR_SDL_SYM(UpdateTexture, "SDL_UpdateTexture", 1);
+    CLAIR_SDL_SYM(SetTextureScaleMode, "SDL_SetTextureScaleMode", 1);
 #undef CLAIR_SDL_SYM
     clair_sdl.lib = lib;
     return true;
@@ -220,6 +230,7 @@ static void clair_gui_font_read(void) {               /* once: 16 hexadecimal di
 
 #define CLAIR_GUI_EVENTS 256
 #define CLAIR_GUI_IMAGES 1024
+#define CLAIR_GUI_GRIDS 8                            /* V0.85: textures of w.pixels(), one per grid size */
 
 typedef struct {
     char kind[16];
@@ -249,6 +260,9 @@ static struct {
     uint64_t active_button;                      /* the button held down (its hash), 0: none */
     ClairSdlFRect *rects;                        /* the pixels of a text */
     size_t nrects, caprects;
+    void *grids[CLAIR_GUI_GRIDS];                /* V0.85: w.pixels() with SDL3 */
+    int grid_w[CLAIR_GUI_GRIDS], grid_h[CLAIR_GUI_GRIDS];
+    int ngrids;
 } clair_gui;
 
 _Noreturn static void clair_gui_fail(const char *what, const char *detail) {
@@ -275,7 +289,8 @@ _Noreturn static void clair_gui_fail(const char *what, const char *detail) {
  * The commands (little endian): 1 clear, 2 color r g b a, 3 rectangles n (x y w h)*, 4 a frame x y w h,
  * 5 lines n (x y)*, 6 point x y, 7 triangles r g b a n (x y)*3n, 8 image id x y w h angle, 9 title,
  * 10 image id w h (load img/id), 11 size w h fill, 12 the window closed, 13 read x y w h, 14 end of the
- * program, 15 present, 16 another page shows the window, 17 field r g b a nx ny x y w h (nx*ny bytes).
+ * program, 15 present, 16 another page shows the window, 17 field r g b a nx ny x y w h (nx*ny bytes),
+ * 18 pixels nx ny x y w h (nx*ny*4 bytes: red, green, blue, 255).
  */
 
 #include <arpa/inet.h>
@@ -1363,6 +1378,24 @@ static void clair_web_field(const double *v, int nx, int ny, float x, float y, f
     clair_web.cmd_len += n;
 }
 
+/* V0.85: w.pixels(): a grid of colors 0xRRGGBB, each cell a sharp square */
+static void clair_web_pixels(const uint32_t *v, int nx, int ny, float x, float y, float w, float h) {
+    clair_web_u8(18);
+    clair_web_u32((uint32_t)nx); clair_web_u32((uint32_t)ny);
+    clair_web_f32(x); clair_web_f32(y); clair_web_f32(w); clair_web_f32(h);
+    size_t n = (size_t)nx * (size_t)ny;
+    clair_web_grow(&clair_web.cmd, &clair_web.cmd_cap, clair_web.cmd_len + 4 * n);
+    unsigned char *o = clair_web.cmd + clair_web.cmd_len;
+    for (size_t i = 0; i < n; i++, o += 4) {
+        uint32_t c = v[i];
+        o[0] = (unsigned char)(c >> 16);
+        o[1] = (unsigned char)(c >> 8);
+        o[2] = (unsigned char)c;
+        o[3] = 255;
+    }
+    clair_web.cmd_len += 4 * n;
+}
+
 /* the browser takes the place of SDL3 */
 static bool clair_web_install(void) {
     memset(&clair_sdl, 0, sizeof(clair_sdl));
@@ -1448,6 +1481,8 @@ static void clair_gui_termux_x11(void) {
 static void clair_gui_destroy(void) {
     for (int i = 0; i < clair_gui.nimages; i++) if (clair_gui.images[i]) clair_sdl.DestroyTexture(clair_gui.images[i]);
     clair_gui.nimages = 0;
+    for (int i = 0; i < clair_gui.ngrids; i++) if (clair_gui.grids[i]) clair_sdl.DestroyTexture(clair_gui.grids[i]);
+    clair_gui.ngrids = 0;
     if (clair_gui.renderer) clair_sdl.DestroyRenderer(clair_gui.renderer);
     if (clair_gui.window) clair_sdl.DestroyWindow(clair_gui.window);
     clair_gui.renderer = clair_gui.window = NULL;
@@ -1977,6 +2012,44 @@ static int64_t clair_gui_image_draw(int64_t id, double x, double y, double w, do
     ClairSdlFRect d = { (float)x, (float)y, (float)w, (float)h };
     if (angle == 0) clair_sdl.RenderTexture(clair_gui.renderer, clair_gui.images[id - 1], NULL, &d);
     else clair_sdl.RenderTextureRotated(clair_gui.renderer, clair_gui.images[id - 1], NULL, &d, angle, NULL, 0);
+    return 0;
+}
+
+/*
+ * V0.85: w.pixels(img, x, y, w, h): the matrix[u32] img, one color 0xRRGGBB per cell (img[y][x]), drawn at
+ * once in the rectangle x, y, w, h, each cell a sharp square: falling sand, a picture computed by the
+ * program.  In the browser: one command; with SDL3: one texture for each grid size, kept from one frame
+ * to the next and only refilled.
+ */
+static int64_t clair_gui_pixels(ClairMatrix m, double x, double y, double w, double h) {
+    clair_gui_need();
+    if (!m || m->rows <= 0 || m->cols <= 0) return 0;
+    if (m->rows > 4096 || m->cols > 4096) clair_gui_fail("gui: w.pixels() needs 1 to 4096 rows and columns", NULL);
+    int cols = (int)m->cols, rows = (int)m->rows, i = 0;
+    if (clair_web.on) {
+        clair_web_pixels((const uint32_t *)m->data, cols, rows, (float)x, (float)y, (float)w, (float)h);
+        return 0;
+    }
+    while (i < clair_gui.ngrids && (clair_gui.grid_w[i] != cols || clair_gui.grid_h[i] != rows)) i++;
+    if (i == clair_gui.ngrids) {
+        if (i == CLAIR_GUI_GRIDS) {                  /* a ninth size: the oldest texture goes */
+            clair_sdl.DestroyTexture(clair_gui.grids[0]);
+            memmove(clair_gui.grids, clair_gui.grids + 1, (CLAIR_GUI_GRIDS - 1) * sizeof(clair_gui.grids[0]));
+            memmove(clair_gui.grid_w, clair_gui.grid_w + 1, (CLAIR_GUI_GRIDS - 1) * sizeof(int));
+            memmove(clair_gui.grid_h, clair_gui.grid_h + 1, (CLAIR_GUI_GRIDS - 1) * sizeof(int));
+            i = CLAIR_GUI_GRIDS - 1;
+        } else clair_gui.ngrids++;
+        void *t = clair_sdl.CreateTexture(clair_gui.renderer, CLAIR_SDL_PIXELFORMAT_XRGB8888, CLAIR_SDL_TEXTUREACCESS_STREAMING, cols, rows);
+        if (!t) clair_gui_fail("gui: w.pixels(): cannot make the texture: ", clair_sdl.GetError());
+        clair_sdl.SetTextureScaleMode(t, CLAIR_SDL_SCALEMODE_NEAREST);
+        clair_gui.grids[i] = t;
+        clair_gui.grid_w[i] = cols;
+        clair_gui.grid_h[i] = rows;
+    }
+    if (!clair_sdl.UpdateTexture(clair_gui.grids[i], NULL, m->data, cols * 4))
+        clair_gui_fail("gui: w.pixels(): cannot fill the texture: ", clair_sdl.GetError());
+    ClairSdlFRect d = { (float)x, (float)y, (float)w, (float)h };
+    clair_sdl.RenderTexture(clair_gui.renderer, clair_gui.grids[i], NULL, &d);
     return 0;
 }
 

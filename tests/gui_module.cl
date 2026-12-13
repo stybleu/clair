@@ -17,6 +17,14 @@ def main() -> int {
     let clics: int = 0
     let espaces: int = 0
     let blanc: int = 0
+    // V0.85 : une grille de 2 x 2 couleurs dessinee d'un coup dans un carre de 24 pixels
+    let grille: matrix[u32] = matrix(2, 2)
+    grille[0][0] = 0x102030
+    grille[0][1] = 0xFF8000
+    grille[1][0] = 0x00FF00
+    grille[1][1] = 0x0000FF
+    let bande: matrix[u32] = matrix(1, 3)
+    bande[0][2] = 0xFFFFFF
     while w.running() {
         for i in range(w.event_count()) {
             let e: Event = w.event(i)
@@ -31,6 +39,8 @@ def main() -> int {
         w.lines([120.0, 140.0, 160.0], [100.0, 90.0, 100.0], gui.color("ciel"))
         w.polygon([150.0, 190.0, 190.0], [40.0, 40.0, 70.0], gui.color("violet"))
         w.text("É", 150.0, 10.0, 16.0, gui.color("blanc"))
+        w.pixels(grille, 44.0, 4.0, 24.0, 24.0)
+        w.pixels(bande, 44.0, 30.0, 6.0, 2.0)
         if w.button("OK", 10.0, 80.0, 60.0, 30.0) {
             clics += 1
         }
@@ -43,6 +53,8 @@ def main() -> int {
             print("anneau " + couleur(w.pixel(126, 60)))
             print("polygone " + couleur(w.pixel(185, 45)))
             print("fond " + couleur(w.pixel(5, 5)))
+            print("grille " + couleur(w.pixel(50, 10)) + " " + couleur(w.pixel(62, 10)) + " " + couleur(w.pixel(50, 22)) + " " + couleur(w.pixel(62, 22)))
+            print("bande " + couleur(w.pixel(45, 30)) + " " + couleur(w.pixel(49, 31)))
             print("copie BMP " + str(w.screenshot("gui_test.bmp")) + ", PNG " + str(w.screenshot("gui_test.png")))
             for y in range(10, 26) {
                 for x in range(150, 166) {
