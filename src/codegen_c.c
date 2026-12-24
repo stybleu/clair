@@ -6567,7 +6567,125 @@ static void emit_key_less(FILE *h, const char *key_type, const char *a, const ch
 }
 
 static void emit_oom_check(FILE *h, const char *ptr) {
-    fprintf(h, "    if (!%s) { fputs(\"Clair runtime error: out of memory\\n\", stderr); exit(EXIT_FAILURE); }\n", ptr);
+    fprintf(h, "    if (!(%s)) { fputs(\"Clair runtime error: out of memory\\n\", stderr); exit(EXIT_FAILURE); }\n", ptr);
+}
+
+/*
+ * V0.86: a list of numbers, 128 or more, is sorted by its bytes, from the lowest one (a radix sort):
+ * no comparison, at most one pass per byte, and none for a byte that is the same everywhere.  Stable,
+ * so -0.0 and 0.0, equal, keep their order as in Python.  False when it does not apply (a NaN, no memory):
+ * the merge sort then does the work.
+ */
+static int radix_bits(const char *e, int *is_float, int *is_signed) {
+    static const struct { const char *t; int bits, is_float, is_signed; } kinds[] = {
+        { "int64_t", 64, 0, 1 }, { "double", 64, 1, 1 }, { "float", 32, 1, 1 }, { "int32_t", 32, 0, 1 },
+        { "uint32_t", 32, 0, 0 }, { "uint64_t", 64, 0, 0 }, { "int16_t", 16, 0, 1 }, { "uint16_t", 16, 0, 0 },
+        { "int8_t", 8, 0, 1 }, { "uint8_t", 8, 0, 0 } };
+    for (size_t i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++) {
+        if (strcmp(e, kinds[i].t) == 0) {
+            *is_float = kinds[i].is_float;
+            *is_signed = kinds[i].is_signed;
+            return kinds[i].bits;
+        }
+    }
+    return 0;
+}
+
+static long v086_radix_helper(const char *e) {
+    int is_float = 0, is_signed = 0, bits = radix_bits(e, &is_float, &is_signed), fresh = 0;
+    if (!bits) return -1;
+    char sig[64];
+    snprintf(sig, sizeof(sig), "radix|%s", e);
+    long id = v075_helper(sig, &fresh);
+    if (id < 0 || !fresh) return id;
+    FILE *h = layer_helpers;
+    /* the bits of a number, in an order where a < b as numbers is a < b as unsigned integers */
+    fprintf(h, "static inline uint%d_t clair_v_bits_%ld(%s v, uint%d_t flip) {\n", bits, id, e, bits);
+    if (is_float) {
+        fprintf(h, "    uint%d_t u;\n    v = v == 0 ? 0 : v;                     /* -0.0 is 0.0 */\n"
+                   "    memcpy(&u, &v, sizeof(u));\n"
+                   "    return (u >> %d ? ~u : u | (uint%d_t)1 << %d) ^ flip;\n}\n\n", bits, bits - 1, bits, bits - 1);
+    } else if (is_signed) {
+        fprintf(h, "    return (uint%d_t)((uint%d_t)v ^ (uint%d_t)1 << %d ^ flip);\n}\n\n", bits, bits, bits, bits - 1);
+    } else {
+        fprintf(h, "    return (uint%d_t)(v ^ flip);\n}\n\n", bits);
+    }
+    fprintf(h, "static bool clair_v_radix_%ld(%s *d, size_t n, bool rev) {\n", id, e);
+    if (is_float) fputs("    for (size_t i = 0; i < n; i++) if (d[i] != d[i]) return false;\n", h);
+    fprintf(h, "    enum { PASSES = %d };\n"
+               "    size_t (*count)[256] = calloc(PASSES, sizeof(*count));\n"
+               "    %s *other = malloc(n * sizeof(%s)), *from = d, *to = other;\n"
+               "    if (!count || !other) { free(count); free(other); return false; }\n"
+               "    uint%d_t flip = rev ? (uint%d_t)-1 : 0;\n", bits / 8, e, e, bits, bits);
+    fprintf(h, "    for (size_t i = 0; i < n; i++) {\n"
+               "        uint%d_t u = clair_v_bits_%ld(d[i], flip);\n"
+               "        for (int p = 0; p < PASSES; p++) count[p][u >> 8 * p & 255]++;\n"
+               "    }\n"
+               "    uint%d_t first = clair_v_bits_%ld(d[0], flip);\n", bits, id, bits, id);
+    fprintf(h, "    for (int p = 0; p < PASSES; p++) {\n"
+               "        if (count[p][first >> 8 * p & 255] == n) continue;   /* the same byte everywhere */\n"
+               "        size_t place = 0;\n"
+               "        for (int b = 0; b < 256; b++) { size_t c = count[p][b]; count[p][b] = place; place += c; }\n"
+               "        for (size_t i = 0; i < n; i++) to[count[p][clair_v_bits_%ld(from[i], flip) >> 8 * p & 255]++] = from[i];\n"
+               "        %s *swap = from; from = to; to = swap;\n"
+               "    }\n"
+               "    if (from != d) memcpy(d, from, n * sizeof(%s));\n"
+               "    free(other);\n    free(count);\n    return true;\n}\n\n", id, e, e);
+    return id;
+}
+
+/* xs.sort() without key=: the values themselves move, not their places */
+static void v086_sort_values(FILE *h, long id, const char *e, const char *elem) {
+    long radix = v086_radix_helper(e);
+    int texts = strcmp(elem, "string") == 0;       /* comparing costs more than a wrong guess of the processor */
+    fprintf(h, "static void clair_v_sort_%ld(ClairList xs, bool rev, size_t line) {\n"
+               "    size_t n = xs->len, i = 1;\n"
+               "    %s *d = xs->data;\n"
+               "    (void)line;\n"
+               "    if (n < 2) return;\n", id, e);
+    fputs("    while (i < n && !(rev ? ", h);
+    emit_key_less(h, elem, "d[i - 1]", "d[i]");
+    fputs(" : ", h);
+    emit_key_less(h, elem, "d[i]", "d[i - 1]");
+    fputs(")) i++;\n    if (i == n) return;                       /* already in order */\n", h);
+    if (radix >= 0) fprintf(h, "    if (n >= 128 && clair_v_radix_%ld(d, n, rev)) return;\n", radix);
+    if (!texts) {                                  /* runs of 8, by insertion */
+        fprintf(h, "    for (size_t lo = 0; lo < n; lo += 8) {\n"
+                   "        for (size_t k = lo + 1; k < n && k < lo + 8; k++) {\n"
+                   "            %s v = d[k];\n"
+                   "            size_t p = k;\n"
+                   "            while (p > lo && (rev ? ", e);
+        emit_key_less(h, elem, "d[p - 1]", "v");
+        fputs(" : ", h);
+        emit_key_less(h, elem, "v", "d[p - 1]");
+        fputs(")) { d[p] = d[p - 1]; p--; }\n"
+              "            d[p] = v;\n"
+              "        }\n"
+              "    }\n"
+              "    if (n <= 8) return;\n", h);
+    }
+    fprintf(h, "    %s *other = malloc(n * sizeof(%s));\n    %s *from = d;\n    %s *to = other;\n", e, e, e, e);
+    emit_oom_check(h, "other");
+    fprintf(h, "    for (size_t w = %d; w < n; w *= 2) {             /* merged two by two */\n"
+               "        for (size_t lo = 0; lo < n; lo += 2 * w) {\n"
+               "            size_t mid = n - lo > w ? lo + w : n, hi = n - mid > w ? mid + w : n, a = lo, b = mid, o = lo;\n"
+               "            while (a < mid && b < hi) {\n"
+               "                size_t right = rev ? ", texts ? 1 : 8);
+    emit_key_less(h, elem, "from[a]", "from[b]");
+    fputs(" : ", h);
+    emit_key_less(h, elem, "from[b]", "from[a]");
+    fputs(texts ? ";\n                to[o++] = right ? from[b++] : from[a++];\n"
+                : ";\n                to[o++] = from[right ? b : a];\n"
+                  "                b += right;\n"
+                  "                a += 1 - right;\n", h);
+    fprintf(h, "            }\n"
+               "            while (a < mid) to[o++] = from[a++];\n"
+               "            while (b < hi) to[o++] = from[b++];\n"
+               "        }\n"
+               "        %s *swap = from; from = to; to = swap;\n"
+               "    }\n"
+               "    if (from != d) memcpy((void *)d, (const void *)from, n * sizeof(%s));\n"
+               "    free((void *)other);\n}\n\n", e, e);
 }
 
 /*
@@ -6591,6 +6709,13 @@ static long v075_sort_helper(const char *list_type, const char *key_fn_type) {
     if (is_tuple_type(key_result) && v076_tcmp_helper(key_result) < 0) return -1;     /* V0.76 */
     const char *kf = key_fn_type ? c_type_kept(key_fn_type) : NULL;
     if (key_fn_type && !kf) return -1;
+    if (!key_fn_type && !is_tuple_type(key_result)) {                                 /* V0.86 */
+        v086_sort_values(h, id, e, elem);
+        fprintf(h, "static ClairList clair_v_sorted_%ld(ClairList xs, bool rev, size_t line) {\n"
+                   "    ClairList copy = clair_rt_list_make(xs->data, xs->len, sizeof(%s));\n"
+                   "    clair_v_sort_%ld(copy, rev, line);\n    return copy;\n}\n\n", id, e, id);
+        return id;
+    }
     fprintf(h, "static void clair_v_sort_%ld(ClairList xs, bool rev", id);
     if (kf) fprintf(h, ", %s key", kf);
     fputs(", size_t line) {\n", h);
@@ -10925,8 +11050,12 @@ static void emit_str_runtime(FILE *f, const AstNode *program) {
                         "    return clair_rt_text_copy(text, (size_t)snprintf(text, sizeof(text), \"%\" PRIu64, x));\n"
                         "}\n\n", f);
     if (need & 4) fputs("static const char *clair_rt_str_int(int64_t x) {\n"
-                        "    char text[24];\n"
-                        "    return clair_rt_text_copy(text, (size_t)snprintf(text, sizeof(text), \"%\" PRId64, x));\n"
+                        "    char text[24], *end = text + sizeof(text) - 1, *p = end;      /* V0.86: the digits, from the last one */\n"
+                        "    uint64_t u = x < 0 ? 0 - (uint64_t)x : (uint64_t)x;\n"
+                        "    do { *--p = (char)('0' + u % 10); u /= 10; } while (u);\n"
+                        "    if (x < 0) *--p = '-';\n"
+                        "    *end = '\\0';\n"
+                        "    return clair_rt_text_copy(p, (size_t)(end - p));\n"
                         "}\n\n", f);
     if (need & 8) fputs("static const char *clair_rt_format_int(int64_t x, const char *how) {\n"
                         "    char text[1100];\n"

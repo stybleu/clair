@@ -729,7 +729,7 @@ printf '%s\n' 'listes_objets.cl : OK -> list[Point], list[list[int]] a trois niv
 printf '%s\n' 'dicts_listes.cl : OK -> dict[int, ...] (memo de fib, cles negatives et extremes), dict[string, Ville], dict[string, list[int]], dict de dict, identique a Python, sans erreur memoire (ASan)'
 expect_compile_error invalid_in_objects "'in' does not look in a list of P yet: compare with a loop"
 # V0.75 : les fonctions comme valeurs, lambda, sorted/sort/min/max/sum/map/filter ; compares a Python, puis avec ASan et UBSan
-for t in fonctions_valeurs tris regions_listes; do
+for t in fonctions_valeurs tris tri_rapide regions_listes; do
     ./build/clair tests/$t.cl -o build/test_$t
     [ "$(./build/test_$t)" = "$(cat tests/$t.expected)" ]
     clang -std=c11 -O1 -g -fwrapv -fsanitize=address,undefined -fno-sanitize-recover=all -w build/test_$t.generated.c -o build/test_${t}_san -lm -pthread
@@ -737,6 +737,7 @@ for t in fonctions_valeurs tris regions_listes; do
 done
 printf '%s\n' 'fonctions_valeurs.cl : OK -> integrer(carre, ...), lambda qui garde ses variables, fonctions qui rendent des fonctions, compose, listes, dictionnaires et champs de fonctions, Vec.norme2, str.upper, identique a Python, sans erreur memoire (ASan)'
 printf '%s\n' 'tris.cl : OK -> sorted, sort, min, max, sum, map, filter : entiers, textes Unicode, objets, listes, dictionnaires, key= et reverse= stables, sum de Neumaier, 3 000 nombres, identique a Python, sans erreur memoire (ASan)'
+printf '%s\n' 'tri_rapide.cl : OK -> V0.86, listes de 0 a 20 000 nombres dans les deux sens, extremes, infinis, -0.0 et 0.0 gardent leur ordre, textes, str(int), identique a Python, sans erreur memoire (ASan)'
 printf '%s\n' 'regions_listes.cl : OK -> une boucle garde les textes d une liste d objets, d une liste de listes, d un dictionnaire d objets ou d une lambda ranges plus loin (correctif de la V0.74), sans erreur memoire (ASan)'
 expect_compile_error invalid_lambda_type "a lambda needs to know the types of its parameters"
 expect_compile_error invalid_lambda_arity "this lambda takes 2 parameter(s), a function of 1 is expected here (def(float) -> float)"
