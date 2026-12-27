@@ -1,0 +1,1 @@
+semantic error: a if c else b: the two sides are int and string, they must have the same type (line 3)

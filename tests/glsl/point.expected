@@ -1,0 +1,22 @@
+/* Written by Clair from point.cl: change that file, not this one. */
+const point = {
+  f: `#version 300 es
+precision highp float;
+precision highp int;
+
+out vec4 couleur;
+in vec2 q;
+
+float grain(float k) {
+    return fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * k);
+}
+
+float trame() {
+    return gl_FrontFacing ? grain(43758.5) : 0.5;
+}
+
+void main() {
+    couleur = vec4(q * trame(), 0.0, 1.0);
+}
+`,
+};

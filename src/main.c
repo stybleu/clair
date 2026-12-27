@@ -10,6 +10,8 @@
 #include "diagnostics.h"
 #include "web.h"
 #include "testing.h"
+#include "glsl.h"
+#include "wasm_module.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <errno.h>
@@ -484,6 +486,8 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--test") == 0) test_mode = 1;     /* V0.59: runs the test blocks */
         else if (strcmp(argv[i], "--check") == 0) check_only = 1;   /* V0.59: the errors, without compiling */
         else if (strcmp(argv[i], "--fma") == 0) allow_fma = 1;
+        else if (strcmp(argv[i], "--glsl") == 0) glsl_mode = 1;     /* V0.87: the shaders, for the GPU */
+        else if (strcmp(argv[i], "--module") == 0) module_mode = 1; /* V0.88: the @export functions, for a page */
         else if (!input && argv[i][0] != '-') input = argv[i];
         else { input = NULL; break; }
     }
@@ -496,10 +500,12 @@ int main(int argc, char **argv) {
     if (!input || (!output && !check_only)) {
         fprintf(stderr, "usage: %s input.cl -o output [--sans-verif] [--fma] [--dce] [--ad] [--diagnostics] [--test]\n"
                         "       %s input.cl --check     (finds the errors without compiling)\n"
+                        "       %s input.cl --glsl -o shaders.js   (its @vertex and @fragment, in GLSL)\n"
+                        "       %s input.cl --module -o calculs.js (its @export functions, for a web page)\n"
                         "       %s                      (the console: >>> let a = 6)\n"
                         "       %s -c \"print(6 * 7)\"    (runs these lines)\n"
                         "       %s jeu.py [-o jeu]       (a Python program, translated into Clair: jeu.cl)\n",
-                argv[0], argv[0], argv[0], argv[0], argv[0]);
+                argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
         return 2;
     }
     codegen_set_unchecked(unchecked);
@@ -522,8 +528,23 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+    /* V0.87: clair --glsl: no C, the shaders are checked and written in GLSL */
+    if (glsl_mode) {
+        int ok = modules_resolve(program, input) && glsl_file(program, input, check_only ? NULL : output);
+        ast_free(program);
+        free(source);
+        return ok ? 0 : 1;
+    }
+
     /* V0.59: test "name" { }: taken out, or kept and run by the main of --test */
     if (!testing_prepare(program, check_only ? 2 : test_mode)) {
+        ast_free(program);
+        free(source);
+        return 1;
+    }
+
+    /* V0.88: @export: the functions a page calls */
+    if (!module_prepare(program)) {
         ast_free(program);
         free(source);
         return 1;
@@ -561,6 +582,11 @@ int main(int argc, char **argv) {
 
     /* V0.48: float[m], float[m/s]... checked here, then forgotten */
     if (!units_check(program)) {
+        ast_free(program);
+        free(source);
+        return 1;
+    }
+    if (module_mode && !module_check()) {
         ast_free(program);
         free(source);
         return 1;
@@ -608,7 +634,8 @@ int main(int argc, char **argv) {
         }
     }
 
-    int rc = run_clang(cpath, output);
+    int rc = module_mode ? module_build(cpath, output) : run_clang(cpath, output);
+    if (module_mode) remove(cpath);        /* its C has the doors of the page: it is of no use elsewhere */
 
     free(cpath);
     ast_free(program);

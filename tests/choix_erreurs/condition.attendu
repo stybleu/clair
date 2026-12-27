@@ -1,0 +1,1 @@
+semantic error: a if c else b: the condition must be a bool, got int (line 3)

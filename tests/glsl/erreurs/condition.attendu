@@ -1,0 +1,1 @@
+shader error: the condition of 'if' must be bool, got float (line 3)

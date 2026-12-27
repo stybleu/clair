@@ -687,6 +687,7 @@ static void leave_scope(Semantic *s) {
 
 static const char *expr_type(Semantic *s, AstNode *n);
 static const char *expr_type_expected(Semantic *s, AstNode *n, const char *expected);
+static const char *check_choice(Semantic *s, AstNode *n, const char *expected);
 static int is_json(const char *t);                                                          /* V0.77 */
 static int js_from_ok(const char *t, int depth);
 static int js_to_ok(const char *t, int depth);
@@ -3675,7 +3676,53 @@ static const char *expr_type_expected(Semantic *s, AstNode *n, const char *expec
     return actual;
 }
 
+/*
+ * V0.88: a if c else b, the call @if(c, a, b).  Only one side is computed.  Numbers, bool, texts and
+ * addresses ; two numbers of different types meet as they do for a + b.
+ */
+static const char *check_choice(Semantic *s, AstNode *n, const char *expected) {
+    if (n->type_name) return n->type_name;
+    if (n->child_count != 3) return NULL;
+    const char *c = expr_type(s, n->children[0]);
+    if (!c) return NULL;
+    if (strcmp(c, "bool") != 0) {
+        report("semantic error: a if c else b: the condition must be a bool, got %s\n", shown_type(c));
+        s->had_error = 1;
+        return NULL;
+    }
+    const char *t[2];
+    for (int i = 0; i < 2; i++) {
+        t[i] = expected ? expr_type_expected(s, n->children[i + 1], expected) : NULL;
+        if (!expected) {
+            /* a number written on one side takes the type of the other: x if c else 0, x a float32 */
+            AstNode *other = n->children[2 - i];
+            const char *o = is_int_literal(n->children[i + 1]) && !is_int_literal(other) ? expr_type(s, other) : NULL;
+            t[i] = o && is_small_machine(o) ? machine_literal(s, n->children[i + 1], o) : expr_type(s, n->children[i + 1]);
+        }
+        if (!t[i]) return NULL;
+    }
+    if (strcmp(t[0], "float32") == 0 && is_float_literal(n->children[2]) && set_float32_literal(n->children[2])) t[1] = "float32";
+    else if (strcmp(t[1], "float32") == 0 && is_float_literal(n->children[1]) && set_float32_literal(n->children[1])) t[0] = "float32";
+    const char *r = strcmp(t[0], t[1]) == 0 ? t[0] : NULL;
+    int plain[2];
+    for (int i = 0; i < 2; i++)
+        plain[i] = is_float_type(t[i]) || is_index_type(t[i]) || machine_bits(t[i]) != 0;
+    if (!r && plain[0] && plain[1]) r = numeric_result(t[0], t[1]);
+    if (!r) {
+        report("semantic error: a if c else b: the two sides are %s and %s, they must have the same type\n", shown_type(t[0]), shown_type(t[1]));
+        s->had_error = 1;
+        return NULL;
+    }
+    if (!(plain[0] && plain[1]) && strcmp(r, "bool") != 0 && strcmp(r, "string") != 0 && !is_ptr_type(r)) {
+        report("semantic error: a if c else b gives a number, a bool or a text, not a %s yet: write an if\n", shown_type(r));
+        s->had_error = 1;
+        return NULL;
+    }
+    return set_type(n, r) ? n->type_name : NULL;
+}
+
 static const char *expr_type_expected_plain(Semantic *s, AstNode *n, const char *expected) {
+    if (n && n->kind == AST_CALL && n->text && strcmp(n->text, "@if") == 0) return check_choice(s, n, expected);
     if (n && n->kind == AST_TUPLE && is_tuple_type(expected)) return check_tuple_literal(s, n, expected);   /* V0.76 */
     if (n && is_json(expected) && (n->kind == AST_LIST || n->kind == AST_DICT || n->kind == AST_TUPLE))
         return check_json_literal(s, n);                                                                 /* V0.77 */
@@ -4256,6 +4303,7 @@ static const char *expr_type_at(Semantic *s, AstNode *n) {
         }
         case AST_CALL: {
             if (n->text && strcmp(n->text, "@fstring") == 0) return check_fstring(s, n);     /* V0.81 */
+            if (n->text && strcmp(n->text, "@if") == 0) return check_choice(s, n, NULL);     /* V0.88 */
             /* V0.75: ops[i](x), ajouteur(3)(4): a call of the value before the parentheses */
             if (n->text && strcmp(n->text, "@call") == 0 && !n->type_name && n->child_count >= 1) {
                 if (n->children[0]->kind == AST_LAMBDA) {

@@ -4812,6 +4812,16 @@ static int emit_expr_node(FILE *f, const AstNode *n) {
             return 1;
 
         case AST_CALL:
+            if (n->text && !strcmp(n->text, "@if") && n->child_count == 3) {      /* V0.88: a if c else b */
+                fputc('(', f);
+                if (!emit_operand(f, n->children[0], PREC_POSTFIX, 0)) return 0;
+                fprintf(f, " ? (%s)(", c_type_name(n->type_name));
+                if (!emit_expr(f, n->children[1])) return 0;
+                fprintf(f, ") : (%s)(", c_type_name(n->type_name));
+                if (!emit_expr(f, n->children[2])) return 0;
+                fputs("))", f);
+                return 1;
+            }
             if (n->text && (!strcmp(n->text, "certfloat") ||
                             !strcmp(n->text, "certsqrt") ||
                             !strcmp(n->text, "certdigits"))) {

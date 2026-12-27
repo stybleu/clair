@@ -1,0 +1,1 @@
+shader error: gl_FragCoord is read in a @fragment shader only (line 2)

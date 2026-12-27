@@ -69,6 +69,8 @@ Le retour à l'emplacement initial reste à fiabiliser.
 
 ## Fonctionnalités
 
+- Calculs pour une page web : `@export` et `clair calculs.cl --module -o calculs.js`, sans écrire de C ni de script ; `a if c else b` partout ([documentation](docs/README_V0.88.md))
+- Images sur la carte graphique : des shaders écrits en Clair, traduits en GLSL pour WebGL 2, avec leurs erreurs dites avant ([documentation](docs/README_V0.87.md))
 - Squelettes comme Python : `pass`, `def main { }`, parenthèses et `-> type` facultatifs, `return` seul, `else if` ([documentation](docs/README_V0.72.md))
 - Types devinés comme Python : `let x = 5`, `let p = Point(1.0, 2.0)`, `let xs = [1.0, 2.5]`, et le type rendu par une fonction sans `-> type`, même récursive, mutuelle ou méthode ; `let` reste nécessaire pour créer une variable ([documentation](docs/README_V0.73.md))
 - Textes comptés en caractères (`len`, `s[i]`, tranches, `for c in s`) et méthodes de `str` de Python : `lower`, `upper`, `title`, `split`, `join`, `strip`, `find`, `replace`, `startswith`, `isalpha`, `center`…, résultats identiques à ceux de Python, accents et Unicode compris ([documentation](docs/README_V0.72.md))
@@ -201,6 +203,8 @@ Le test SIMD V4 (assembleur NEON) est ignoré automatiquement hors ARM64.
 - [Clair V0.82.4](docs/README_V0.82.4.md) : avec le Termux du Play Store (sans `RUN_COMMAND`), le raccourci « Clair Studio » de Termux (créé par `studio.sh`) lance le Studio et ouvre l'appli
 - [Clair V0.83](docs/README_V0.83.md) : la console, comme `python` : `clair` tout seul, puis `>>> let a = 6`, `>>> a * 7` → `42` ; et `clair -c "print(6 * 7)"`
 - [Clair V0.84](docs/README_V0.84.md) : Python traduit en Clair : `clair jeu.py` traduit (jeu.cl), compile et lance un programme Python, avec la même sortie, 35 fois plus vite ; `pop`, `insert`, `clear`, `del` sur les listes et les dictionnaires
+- [Clair V0.88](docs/README_V0.88.md) : des calculs en Clair dans une page web (`@export`, `clair calculs.cl --module -o calculs.js`), `a if c else b` dans tous les programmes
+- [Clair V0.87](docs/README_V0.87.md) : des shaders écrits en Clair, traduits en GLSL pour la carte graphique (`@fragment`, `@vertex`, `vec3`, `clair image.cl --glsl -o shaders.js`)
 - [Clair V0.86](docs/README_V0.86.md) : `sort()` et `sorted()` jusqu'à 16 fois plus rapides sur les listes de nombres (tri par octets), `str(n)` plus rapide
 - [Clair V0.85](docs/README_V0.85.md) : `w.pixels()` dessine une image entière de couleurs d'un coup (`matrix[u32]`, `0xRRGGBB`, chaque case un carré net), dans Chrome comme avec SDL3 ; premier essai de sable et d'eau, l'étape 1 du « Powder Toy » de Clair (`exemples/sable/sable.cl`)
 - [Clair V0.82.1](docs/README_V0.82.1.md) : les fenêtres `gui` s'ouvrent dans Clair Studio (par-dessus l'éditeur) et, depuis Termux, dans l'appli Clair Studio en plein écran (activité `Fenetre`), sinon Chrome ; le programme dit quand rien ne s'est ouvert ; un clic rapide compte

@@ -436,6 +436,17 @@ static Unit builtin_unit(const AstNode *e) {
     if ((strcmp(name, "to_measure") == 0 || strcmp(name, "value") == 0 || strcmp(name, "uncertainty") == 0 ||
          strcmp(name, "measure") == 0) && argc == 1)
         return unit_of(e->children[0]);
+    if (strcmp(name, "if") == 0 && argc == 3) {                      /* V0.88: a if c else b: the same unit on both sides */
+        unit_of(e->children[0]);
+        Unit a = unit_of(e->children[1]), b = unit_of(e->children[2]);
+        if (a.kind == U_KNOWN && b.kind == U_KNOWN && !dim_eq(&a.d, &b.d)) {
+            char left[128];
+            snprintf(left, sizeof(left), "%s", show(&a.d));
+            unit_error("a if c else b: the two sides are in %s and %s", left, show(&b.d));
+            return none();
+        }
+        return a.kind == U_KNOWN ? a : b;
+    }
     if (strcmp(name, "measure") == 0 && argc == 2) {
         Unit v = unit_of(e->children[0]), u = unit_of(e->children[1]);
         return plus_minus(v, u);

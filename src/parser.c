@@ -1,3 +1,4 @@
+#include "glsl.h"
 #include <ctype.h>
 #include "parser.h"
 #include "diagnostics.h"
@@ -5,6 +6,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+static int no_choice;       /* V0.88: 1 while reading xs in [v for v in xs if cond] */
 
 /* V0.49: a node made now belongs to the line of the last token read */
 static void next(Parser *p) {
@@ -449,7 +452,9 @@ static AstNode *parse_atom(Parser *p) {
                         }
                         if (!expect(p, TOKEN_RPAREN, "')'")) { ast_free(iterable); ast_free(comp); return NULL; }
                     } else {
+                        no_choice = 1;             /* for v in xs if cond: this if belongs to the for */
                         iterable = parse_expression(p);
+                        no_choice = 0;
                     }
                     if (!iterable || !ast_add_child(comp, iterable)) { ast_free(iterable); ast_free(comp); return NULL; }
                     if (p->current.kind == TOKEN_IF) {
@@ -973,9 +978,32 @@ static AstNode *parse_lambda(Parser *p) {
     return n;
 }
 
+/*
+ * V0.87: a if c else b, as in Python, in the shaders (clair --glsl): the call @if(c, a, b) ; V0.88: everywhere.
+ * On the same line only: an if on the next line starts a statement.
+ */
+static AstNode *parse_choice(Parser *p, AstNode *yes) {
+    int kept = no_choice;
+    no_choice = 0;
+    AstNode *n = ast_new(AST_CALL, "@if", 3);
+    next(p);
+    AstNode *cond = n ? parse_or(p) : NULL;
+    AstNode *no = NULL;
+    if (cond && expect(p, TOKEN_ELSE, "else (a if c else b)")) no = parse_expression(p);
+    no_choice = kept;
+    if (!no) { ast_free(n); ast_free(cond); ast_free(yes); return NULL; }
+    if (!ast_add_child(n, cond) || !ast_add_child(n, yes) || !ast_add_child(n, no)) {
+        fprintf(stderr, "clair: out of memory\n");
+        exit(EXIT_FAILURE);
+    }
+    return n;
+}
+
 static AstNode *parse_expression(Parser *p) {
     if (at_lambda(p)) return parse_lambda(p);
-    return parse_or(p);
+    AstNode *value = parse_or(p);
+    if (value && !no_choice && p->current.kind == TOKEN_IF && p->current.line == p->previous.line) return parse_choice(p, value);
+    return value;
 }
 
 static AstNode *parse_if_statement(Parser *p) {
@@ -1530,8 +1558,46 @@ static int parse_inner_type(Parser *p, char *out, size_t size) {
     return ok;
 }
 
+/* V0.87: the types of a shader: vec3, vec4[16], uniform[vec3], out[vec4[2]] ; 0 when it is none (nothing read) */
+static int parse_shader_type(Parser *p, char *out, size_t size, int inside) {
+    Token t = p->current;
+    int way = !inside && t.kind == TOKEN_IDENTIFIER &&
+              ((t.length == 7 && strncmp(t.start, "uniform", 7) == 0) || (t.length == 3 && strncmp(t.start, "out", 3) == 0));
+    if (t.kind != TOKEN_IDENTIFIER && t.kind != TOKEN_INT && t.kind != TOKEN_FLOAT && t.kind != TOKEN_BOOL) return 0;
+    Lexer ahead = p->lexer;
+    int array = p->lexer.source && lexer_next(&ahead).kind == TOKEN_LBRACKET && lexer_next(&ahead).kind == TOKEN_INTEGER &&
+                lexer_next(&ahead).kind == TOKEN_RBRACKET;
+    if (!way && !array) {
+        if (!inside) return 0;                           /* an ordinary name: read below */
+        next(p);
+        return snprintf(out, size, "%.*s", (int)t.length, t.start) < (int)size;
+    }
+    next(p);
+    if (!expect(p, TOKEN_LBRACKET, way ? "[ (uniform[vec3], out[vec3])" : "[")) return -1;
+    if (way) {
+        char inner[64];
+        if (parse_shader_type(p, inner, sizeof(inner), 1) != 1) {
+            if (!p->had_error) fprintf(stderr, "parse error at %zu:%zu: expected a type, like %.*s[vec3]\n", p->current.line,
+                                       p->current.column, (int)t.length, t.start);
+            p->had_error = 1;
+            return -1;
+        }
+        snprintf(out, size, "%.*s[%s]", (int)t.length, t.start, inner);
+    } else {
+        snprintf(out, size, "%.*s[%.*s]", (int)t.length, t.start, (int)p->current.length, p->current.start);
+        next(p);
+    }
+    return expect(p, TOKEN_RBRACKET, "']'") ? 1 : -1;
+}
+
 static int parse_and_set_type(Parser *p, AstNode *node) {
     Token t = p->current;
+
+    if (glsl_mode) {
+        char type[96];
+        int read = parse_shader_type(p, type, sizeof(type), 0);
+        if (read) return read > 0 && ast_set_type(node, type, strlen(type));
+    }
 
     /* V0.75: def(float, int) -> float, the type of a function given as a value; def(int): gives nothing */
     if (t.kind == TOKEN_DEF) {
@@ -1649,6 +1715,12 @@ static int parse_and_set_type(Parser *p, AstNode *node) {
             /* V0.48: float[m/s] ; V0.53: measure[m/s] */
             int measure = t.kind == TOKEN_IDENTIFIER && t.length == 7 && strncmp(t.start, "measure", 7) == 0;
             if (t.kind != TOKEN_FLOAT && !is_float32_token(t) && !measure) {
+                if ((t.length == 7 && strncmp(t.start, "uniform", 7) == 0) || (t.length == 3 && strncmp(t.start, "out", 3) == 0)) {
+                    fprintf(stderr, "parse error at %zu:%zu: %.*s[...] is for the shaders: clair file.cl --glsl -o shaders.js\n",
+                            t.line, t.column, (int)t.length, t.start);
+                    p->had_error = 1;
+                    return 0;
+                }
                 fprintf(stderr, "parse error at %zu:%zu: a unit goes with float, float32 or measure, not %.*s\n",
                         p->current.line, p->current.column, (int)t.length, t.start);
                 p->had_error = 1;
@@ -2866,7 +2938,25 @@ AstNode *parser_parse_program(Parser *p) {
             size_t at_line = p->current.line, at_column = p->current.column;
             next(p);
             if (!decorators) decorators = ast_new(AST_BLOCK, NULL, 0);
-            AstNode *call = decorators ? parse_expression(p) : NULL;
+            /* V0.87: @fragment and @vertex, without parentheses */
+            int shader = p->current.kind == TOKEN_IDENTIFIER &&
+                         ((p->current.length == 8 && strncmp(p->current.start, "fragment", 8) == 0) ||
+                          (p->current.length == 6 && strncmp(p->current.start, "vertex", 6) == 0));
+            if (shader && !glsl_mode) {
+                fprintf(stderr, "parse error at %zu:%zu: @%.*s is a shader, for the GPU: translate it with "
+                                "clair file.cl --glsl -o shaders.js\n", at_line, at_column, (int)p->current.length, p->current.start);
+                ast_free(decorators);
+                p->had_error = 1;
+                ast_free(program);
+                return NULL;
+            }
+            AstNode *call = NULL;
+            /* V0.88: @export, a function the page calls (clair --module) */
+            int door = p->current.kind == TOKEN_IDENTIFIER && p->current.length == 6 && strncmp(p->current.start, "export", 6) == 0;
+            if (shader || door) {
+                call = ast_new(AST_CALL, p->current.start, p->current.length);
+                next(p);
+            } else if (decorators) call = parse_expression(p);
             if (!call || (call->kind != AST_CALL && call->kind != AST_METHOD_CALL)) {
                 if (call) fprintf(stderr, "parse error at %zu:%zu: write a call after @, like @web.route(\"/\")\n", at_line, at_column);
                 ast_free(call);
@@ -2881,7 +2971,7 @@ AstNode *parser_parse_program(Parser *p) {
                 ast_free(program);
                 return NULL;
             }
-            if (p->current.kind != TOKEN_AT && p->current.kind != TOKEN_DEF) {
+            if (p->current.kind != TOKEN_AT && p->current.kind != TOKEN_DEF && !(door && p->current.kind == TOKEN_ABSOLUE)) {
                 fprintf(stderr, "parse error at %zu:%zu: a def must follow @%s(...), got %s\n", p->current.line,
                         p->current.column, call->text ? call->text : "", token_kind_name(p->current.kind));
                 ast_free(decorators);
@@ -2891,7 +2981,15 @@ AstNode *parser_parse_program(Parser *p) {
             }
         }
         if (decorators) {
+            int low = p->current.kind == TOKEN_ABSOLUE;
+            if (low) next(p);
             decl = parse_function(p);
+            if (decl && low && decl->child_count > 0) {
+                AstNode *body = decl->children[decl->child_count - 1];
+                free(body->text);
+                body->text = malloc(sizeof("absolue"));
+                if (body->text) strcpy(body->text, "absolue");
+            }
             if (!decl) {
                 ast_free(decorators);
                 ast_free(program);

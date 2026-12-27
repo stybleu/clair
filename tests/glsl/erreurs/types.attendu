@@ -1,0 +1,1 @@
+shader error: incompatible types for '+': vec3 and mat3 (line 3)

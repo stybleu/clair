@@ -1,0 +1,79 @@
+/* Written by Clair from couleurs.cl: change that file, not this one. */
+const couleurs = {
+  boule: `#version 300 es
+precision highp float;
+precision highp int;
+
+in vec2 p;
+uniform mat3 cam;
+uniform vec3 c;
+out vec3 w;
+
+void main() {
+    w = c + vec3(p, 0.0);
+    vec3 v = w * cam;
+    if (gl_VertexID == 7) {
+        gl_Position = vec4(2.0);
+        return;
+    }
+    gl_PointSize = 2.0 + v.z;
+    gl_Position = vec4(v.xy, 0.0, v.z);
+}
+`,
+  disque: `#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler3D;
+
+layout(location = 0) out vec4 couleur;
+in vec3 w;
+uniform vec4 lampes[8];
+uniform int nb;
+uniform sampler3D carte;
+layout(location = 1) out vec4 detail;
+
+float clair_fmod(float a, float b) {
+    return a - b * trunc(a / b);
+}
+
+float bruit(vec3 p) {
+    return fract(sin(dot(p, vec3(12.9, 78.2, 37.7))) * 43758.5);
+}
+
+float lumiere(vec3 p, out vec3 clair, sampler3D carte) {
+    float s = 0.0;
+    for (int i = 0; i < 4; i++) {
+        s += bruit(p * float(i + 1)) / float(i + 1);
+        if (s > 3.0) {
+            break;
+        }
+    }
+    clair = texture(carte, p).rgb * 2.0;
+    return clair_fmod(s, 1.0);
+}
+
+void main() {
+    vec3 w_ici = w;
+    float r = length(w_ici.xy);
+    if (r > 1.0) {
+        discard;
+    }
+    vec3 c = vec3(1.0);
+    float g = lumiere(w_ici, c, carte);
+    for (int tour_1 = 0; tour_1 < 8; tour_1++) {
+        vec4 l = lampes[tour_1];
+        c += l.rgb * l.w;
+    }
+    for (int k = nb - 1; k > -1; k -= 2) {
+        c.xy *= 0.5;
+    }
+    w_ici.x = 3.0;
+    vec3 e = g > 0.5 && !(r < 0.2) ? c.rgb : vec3(0.2);
+    uvec3 n = uvec3(3u) * 1664525u + 1013904223u;
+    n = n ^ n >> 16u;
+    float sample_ = -(-r) - (g - r) / (2.0 / g);
+    detail = vec4(clamp(e, vec3(0.0), vec3(1.0, 2.0, 3.141592653589793)), min(0.0, r) + float(max(n.x, 3u)));
+    couleur = vec4(mix(e, c, 0.5), 1.0 - (r - 0.5) * -g + sample_ + atan(w_ici.y, w_ici.x) + float(int(r) / 2));
+}
+`,
+};

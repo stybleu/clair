@@ -1564,6 +1564,58 @@ else
     printf '%s\n' 'py2clair : pas teste (python3 absent)'
 fi
 
+# V0.87 : les shaders ecrits en Clair, traduits en GLSL
+rm -rf build/glsl_test && mkdir -p build/glsl_test
+./build/clair tests/glsl/couleurs.cl --glsl -o build/glsl_test/couleurs.js
+cmp build/glsl_test/couleurs.js tests/glsl/couleurs.expected || { printf '%s\n' 'glsl : ECHEC (couleurs.cl)' >&2; exit 1; }
+./build/clair tests/glsl/module.cl --glsl -o build/glsl_test/dossier
+cat build/glsl_test/dossier/tache.frag build/glsl_test/dossier/place.vert | cmp - tests/glsl/module.expected || { printf '%s\n' 'glsl : ECHEC (module.cl)' >&2; exit 1; }
+./build/clair tests/glsl/point.cl --glsl -o build/glsl_test/point.js
+cmp build/glsl_test/point.js tests/glsl/point.expected || { printf '%s\n' 'glsl : ECHEC (point.cl)' >&2; exit 1; }
+for f in tests/glsl/erreurs/*.cl; do
+    if ./build/clair "$f" --glsl --check 2> build/glsl_test/erreur.txt || ! cmp -s build/glsl_test/erreur.txt "${f%.cl}.attendu"; then
+        printf '%s\n' "glsl $(basename "$f") : ECHEC (pas le bon message)" >&2
+        cat build/glsl_test/erreur.txt >&2
+        exit 1
+    fi
+done
+if ./build/clair tests/glsl/couleurs.cl -o build/glsl_test/non 2> build/glsl_test/erreur.txt || ! grep -q -- '--glsl' build/glsl_test/erreur.txt; then
+    printf '%s\n' 'glsl : ECHEC (un shader compile en C)' >&2
+    exit 1
+fi
+printf '%s\n' 'glsl : OK -> V0.87, @vertex et @fragment, uniform, out, tableaux, textures, a if c else b, types devines, entiers devenus float, fonctions d un module, un fichier .js ou un dossier, erreurs avec leur ligne'
+
+# V0.88 : a if c else b partout, et des modules pour une page web
+rm -rf build/v088_test && mkdir -p build/v088_test
+./build/clair tests/choix.cl -o build/v088_test/choix > /dev/null
+./build/v088_test/choix | cmp - tests/choix.expected || { printf '%s\n' 'choix : ECHEC' >&2; exit 1; }
+for f in tests/choix_erreurs/*.cl; do
+    if ./build/clair "$f" --check 2> build/v088_test/erreur.txt || ! cmp -s build/v088_test/erreur.txt "${f%.cl}.attendu"; then
+        printf '%s\n' "choix $(basename "$f") : ECHEC (pas le bon message)" >&2
+        cat build/v088_test/erreur.txt >&2
+        exit 1
+    fi
+done
+printf '%s\n' 'choix : OK -> V0.88, a if c else b dans tous les programmes : nombres, textes, bool, adresses, a la suite, dans une boucle, unites, un seul cote calcule, erreurs avec leur ligne'
+for f in tests/module/erreurs/*.cl; do
+    if ./build/clair "$f" --module -o build/v088_test/non.js 2> build/v088_test/erreur.txt || ! cmp -s build/v088_test/erreur.txt "${f%.cl}.attendu"; then
+        printf '%s\n' "module $(basename "$f") : ECHEC (pas le bon message)" >&2
+        cat build/v088_test/erreur.txt >&2
+        exit 1
+    fi
+done
+case "$(clang --target=wasm32 -print-prog-name=wasm-ld 2>/dev/null)" in
+    /*) lieur=oui ;;
+    *) lieur=non ;;
+esac
+if [ $lieur = oui ] && command -v node > /dev/null 2>&1; then
+    ./build/clair tests/module/calculs.cl --module -o build/v088_test/calculs.js
+    node tests/module/essai.js "$PWD/build/v088_test/calculs.js" 2>&1 | cmp - tests/module/essai.expected || { printf '%s\n' 'module : ECHEC (calculs.cl dans node)' >&2; exit 1; }
+    printf '%s\n' 'module : OK -> V0.88, @export et --module : nombres, bool, zones de memoire, listes, textes, print dans la console, memoire qui grandit et se rend, erreur avec sa ligne'
+else
+    printf '%s\n' 'module : pas teste (il faut lld et node)'
+fi
+
 # V0.58 : Clair Studio, l'IDE ecrit en Clair (tools/studio)
 if ! bash tests/run_studio.sh > build/studio.log 2>&1; then
     printf '%s\n' 'tools/studio : ECHEC' >&2

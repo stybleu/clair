@@ -1,0 +1,1 @@
+semantic error: a if c else b gives a number, a bool or a text, not a list[int] yet: write an if (line 3)

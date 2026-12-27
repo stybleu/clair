@@ -1,0 +1,13 @@
+1.013 0.3727 3 1 0 true
+4 0
+0 1 4 9 16
+somme 13
+0.333333333333333
+2.50 et 1e-09
+5
+true
+7 10
+fuite false
+Clair runtime error: list index 7 out of bounds for length 3 (line 52)
+Clair : le calcul s'est arrete (1)
+"somme 1\n0.333333333333333\n2.50 et 1e-09\n"

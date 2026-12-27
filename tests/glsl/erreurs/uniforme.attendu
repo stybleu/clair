@@ -1,0 +1,1 @@
+shader error: 'nb' is uniform: the page gives it, the shader only reads it (line 3)
