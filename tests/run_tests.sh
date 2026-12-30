@@ -1578,6 +1578,8 @@ cmp build/glsl_test/demi.js tests/glsl/demi.expected || { printf '%s\n' 'glsl : 
 cmp build/glsl_test/tables.js tests/glsl/tables.expected || { printf '%s\n' 'glsl : ECHEC (tables.cl)' >&2; exit 1; }
 ./build/clair tests/glsl/constantes.cl --glsl -o build/glsl_test/constantes.js
 cmp build/glsl_test/constantes.js tests/glsl/constantes.expected || { printf '%s\n' 'glsl : ECHEC (constantes.cl)' >&2; exit 1; }
+./build/clair tests/glsl/pentes.cl --glsl -o build/glsl_test/pentes.js
+cmp build/glsl_test/pentes.js tests/glsl/pentes.expected || { printf '%s\n' 'glsl : ECHEC (pentes.cl)' >&2; exit 1; }
 ./build/clair tests/tables/tables.cl -o build/tables_v091 > /dev/null
 ./build/tables_v091 | cmp - tests/tables/tables.expected || { printf '%s\n' 'tables : ECHEC (tables.cl)' >&2; exit 1; }
 printf 'table A: float = [1.0]\ndef main() -> int {\n    print(A[3])\n    return 0\n}\n' > build/table_faux.cl
@@ -1608,8 +1610,9 @@ cmp build/wgsl_test/point.wgsl tests/wgsl/point.expected || wgsl_echec point.cl
 ./build/clair tests/wgsl/tout.cl --wgsl -o build/wgsl_test/tout.js || wgsl_echec "tout.cl ne se traduit pas"
 [ "$(md5sum < build/wgsl_test/tout.js | cut -c1-32)" = eab871e03c15dbc6e6905642d2512c7c ] || wgsl_echec "tout.cl : la traduction a change"
 ./build/clair tests/wgsl/pareil.cl --glsl --check && ./build/clair tests/wgsl/pareil.cl --wgsl --check || wgsl_echec pareil.cl
-for f in demi tables constantes; do ./build/clair tests/glsl/$f.cl --wgsl -o build/wgsl_test/$f.js || wgsl_echec "$f.cl ne se traduit pas"; done
+for f in demi tables constantes pentes; do ./build/clair tests/glsl/$f.cl --wgsl -o build/wgsl_test/$f.js || wgsl_echec "$f.cl ne se traduit pas"; done
 grep -q 'const POIDS_ = array<f32, 4>(0.1, 0.9, 2.0, -3.5);' build/wgsl_test/constantes.js || wgsl_echec "constantes.cl : les tables"
+grep -q 'textureSampleGrad(t, t_sampler, tourne(p - c - 0.5, k) + 0.5, tourne(dx, k), tourne(dy, k))' build/wgsl_test/pentes.js || wgsl_echec "pentes.cl : textureGrad"
 grep -q 'fn lit_v2(l: f32) -> vec3f' build/wgsl_test/tables.js || wgsl_echec "tables.cl : la table de la page lue par la fonction"
 (cd exemples/atmosphere && ../../build/clair atmosphere.cl --glsl -o ../../build/wgsl_test/atmosphere_gl.js &&
     ../../build/clair atmosphere.cl --wgsl -o ../../build/wgsl_test/atmosphere_gpu.js) || wgsl_echec "exemples/atmosphere"

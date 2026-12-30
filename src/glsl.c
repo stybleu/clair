@@ -246,7 +246,7 @@ static const char *const RESERVED_WGSL[] = {
     "unless", "unorm", "unsafe", "unsized", "use", "using", "varying", "virtual", "volatile", "wgsl", "where", "with",
     "writeonly", "yield", "f32", "f16", "i32", "u32", "bool", "array", "atomic", "ptr", "sampler", "sampler_comparison",
     "function", "private", "workgroup", "uniform", "storage", "read", "write", "read_write", "select", "atan2", "bitcast",
-    "arrayLength", "inverseSqrt", "faceForward", "dpdx", "dpdy", "textureSample", "textureSampleLevel", "textureSampleBias",
+    "arrayLength", "inverseSqrt", "faceForward", "dpdx", "dpdy", "textureSample", "textureSampleLevel", "textureSampleGrad", "textureSampleBias",
     "textureSampleCompare", "textureSampleCompareLevel", "textureLoad", "textureDimensions", "textureNumLayers",
     "uni", "Uniformes", "sortie", "Sortie", "main", NULL
 };
@@ -381,6 +381,7 @@ static const struct { const char *name, *glsl, *sig; } BUILTINS[] = {
 static int is_builtin(const char *name) {
     for (size_t i = 0; i < BUILTIN_COUNT; i++) if (strcmp(BUILTINS[i].name, name) == 0) return 1;
     return strcmp(name, "texture") == 0 || strcmp(name, "textureLod") == 0 || strcmp(name, "texelFetch") == 0 ||
+           strcmp(name, "textureGrad") == 0 ||                                              /* V0.93 */
            strcmp(name, "textureSize") == 0 || strcmp(name, "log10") == 0 || strcmp(name, "discard") == 0;
 }
 
@@ -771,6 +772,16 @@ static Expr texture_call(const char *name, Expr *a, size_t count) {
         if (glsl_wgsl) return texture_wgsl(name, a, count, ty(T_INT, s == S_CUBE ? 2 : s == S_SHADOW ? 2 : dim), s);
         return join(name, a, count, ty(T_INT, s == S_CUBE ? 2 : s == S_SHADOW ? 2 : dim));
     }
+    /* V0.93: textureGrad(t, place, dx, dy): the sharpness from the two slopes given, wherever it is called */
+    if (strcmp(name, "textureGrad") == 0) {
+        Type slope = ty(T_FLOAT, s == S_ARRAY || s == S_SHADOW ? 2 : dim);
+        for (size_t i = 1; i < count; i++) to(&a[i], T_FLOAT);
+        if (count != 4 || !same(a[1].t, ty(T_FLOAT, dim)) || !same(a[2].t, slope) || !same(a[3].t, slope) ||
+            s == S_I2D || s == S_U2D) not_these(name, a, count);
+        if (glsl_wgsl && s == S_SHADOW) oops("textureGrad() does not read a sampler2DShadow in WGSL: use textureLod()");
+        if (glsl_wgsl) return texture_wgsl(name, a, count, t, s);
+        return join(name, a, count, t);
+    }
     int fetch = strcmp(name, "texelFetch") == 0, lod = strcmp(name, "textureLod") == 0;
     if (fetch) {
         if (count != 3 || !same(a[1].t, ty(T_INT, dim)) || !same(a[2].t, ty(T_INT, 1)) || s == S_CUBE) not_these(name, a, count);
@@ -817,6 +828,7 @@ static Expr texture_wgsl(const char *name, Expr *a, size_t count, Type t, int s)
         else if (s == S_SHADOW) snprintf(place, sizeof(place), "%s.xy, %s.z", at.s, at.s);
         else snprintf(place, sizeof(place), "%s", c.s);
         if (s == S_SHADOW) putf(&b, "%s(%s, %s_sampler, %s)", lod ? "textureSampleCompareLevel" : "textureSampleCompare", tex, tex, place);
+        else if (count == 4) putf(&b, "textureSampleGrad(%s, %s_sampler, %s, %s, %s)", tex, tex, place, a[2].s, a[3].s);
         else if (lod) putf(&b, "textureSampleLevel(%s, %s_sampler, %s, %s)", tex, tex, place, a[2].s);
         else if (bias) putf(&b, "textureSampleBias(%s, %s_sampler, %s, %s)", tex, tex, place, a[2].s);
         else putf(&b, "textureSample(%s, %s_sampler, %s)", tex, tex, place);

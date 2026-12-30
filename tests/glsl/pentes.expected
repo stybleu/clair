@@ -1,0 +1,38 @@
+/* Written by Clair from pentes.cl: change that file, not this one. */
+const pentes = {
+  pentes: `#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+precision highp samplerCube;
+precision highp sampler3D;
+precision highp sampler2DArray;
+
+out vec4 couleur;
+in vec2 q;
+uniform sampler2D dalles;
+uniform samplerCube ciel;
+uniform sampler3D bruit;
+uniform sampler2DArray couches;
+
+vec2 tourne(vec2 v, float k) {
+    float a = k * 1.5707963;
+    return vec2(v.x * cos(a) - v.y * sin(a), v.x * sin(a) + v.y * cos(a));
+}
+
+vec4 sans_couture(sampler2D t, vec2 p, vec2 dx, vec2 dy) {
+    vec2 c = floor(p);
+    float k = floor(mod(c.x + 2.0 * c.y, 4.0));
+    return textureGrad(t, tourne(p - c - 0.5, k) + 0.5, tourne(dx, k), tourne(dy, k));
+}
+
+void main() {
+    vec2 p = q * 8.0;
+    vec4 sol = sans_couture(dalles, p, dFdx(p), dFdy(p));
+    vec3 d = vec3(q, 1.0);
+    vec4 haut = textureGrad(ciel, d, dFdx(d), dFdy(d));
+    float grain = textureGrad(bruit, d, vec3(0.0), vec3(0.01)).r;
+    couleur = (sol + haut + textureGrad(couches, vec3(p, 2.0), dFdx(p), dFdy(p))) * grain;
+}
+`,
+};

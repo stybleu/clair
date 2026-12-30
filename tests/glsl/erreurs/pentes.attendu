@@ -1,0 +1,1 @@
+shader error: textureGrad() does not take (sampler2D, vec2, vec3, vec2) (line 4)
