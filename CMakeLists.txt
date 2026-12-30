@@ -13,6 +13,7 @@ add_executable(clair
     src/parser.c
     src/semantic.c
     src/modules.c
+    src/tables.c
     src/units.c
     src/codegen_c.c
     src/web.c

@@ -1,3 +1,4 @@
+#include "tables.h"
 #include "console.h"
 #include "parser.h"
 #include "codegen_c.h"
@@ -530,7 +531,7 @@ int main(int argc, char **argv) {
 
     /* V0.87: clair --glsl: no C, the shaders are checked and written in GLSL */
     if (glsl_mode) {
-        int ok = modules_resolve(program, input) && glsl_file(program, input, check_only ? NULL : output);
+        int ok = modules_resolve(program, input) && tables_resolve(program) && glsl_file(program, input, check_only ? NULL : output);
         ast_free(program);
         free(source);
         return ok ? 0 : 1;
@@ -558,7 +559,7 @@ int main(int argc, char **argv) {
     }
 
     /* V0.47: import math as m, import orbite (orbite.cl next to the program)... */
-    if (!modules_resolve(program, input)) {
+    if (!modules_resolve(program, input) || !tables_resolve(program)) {
         ast_free(program);
         free(source);
         return 1;

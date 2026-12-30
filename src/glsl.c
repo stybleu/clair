@@ -1,3 +1,4 @@
+#include "tables.h"
 #include "glsl.h"
 #include <ctype.h>
 #include <errno.h>
@@ -16,12 +17,13 @@ typedef struct {
     Base base;
     int n;               /* 1: a number, 2 to 4: a vector ; the side of a matrix ; the kind of a sampler */
     int count;           /* vec4[16]: 16 ; 0: not an array */
+    int half;            /* V0.89: demi ... demi4: the GPU may keep it on 16 bits */
 } Type;
 
 enum { S_2D = 1, S_CUBE, S_3D, S_ARRAY, S_SHADOW, S_I2D, S_U2D };
 
-static const Type NOTHING = { T_NONE, 0, 0 };
-static Type ty(Base base, int n) { Type t = { base, n, 0 }; return t; }
+static const Type NOTHING = { T_NONE, 0, 0, 0 };
+static Type ty(Base base, int n) { Type t = { base, n, 0, 0 }; return t; }
 static int same(Type a, Type b) { return a.base == b.base && a.n == b.n && a.count == b.count; }
 static int is_vector(Type t) { return t.n > 1 && !t.count && t.base >= T_BOOL && t.base <= T_FLOAT; }
 static int is_floats(Type t) { return t.base == T_FLOAT && !t.count; }
@@ -51,6 +53,16 @@ static const char *type_glsl(Type t) {                /* without the [16] of an 
     return "?";
 }
 
+/* V0.89: the type of a variable, a parameter or a result. demi3 is a vec3 the GPU may keep on 16 bits: mediump vec3 */
+static const char *type_decl(Type t) {
+    static char text[4][40];
+    static int turn;
+    if (!t.half) return type_glsl(t);
+    char *out = text[turn = (turn + 1) % 4];
+    snprintf(out, 40, "mediump %s", type_glsl(t));
+    return out;
+}
+
 static const char *type_text(Type t) {                /* for the messages, in the words of Clair */
     static char text[4][48];
     static int turn;
@@ -67,6 +79,9 @@ static const char *type_text(Type t) {                /* for the messages, in th
 static int read_type(const char *s, size_t n, Type *out) {
     const char *open = memchr(s, '[', n);
     size_t len = open ? (size_t)(open - s) : n;
+    static const char *const HALVES[] = { "demi", "demi2", "demi3", "demi4" };
+    for (int i = 0; i < 4 && !open; i++)
+        if (strlen(HALVES[i]) == len && strncmp(HALVES[i], s, len) == 0) { *out = ty(T_FLOAT, i + 1); out->half = 1; return 1; }
     for (size_t i = 0; i < TYPE_COUNT; i++) {
         if (strlen(TYPES[i].clair) != len || strncmp(TYPES[i].clair, s, len) != 0) continue;
         *out = ty(TYPES[i].base, TYPES[i].n);
@@ -136,6 +151,7 @@ typedef struct {
     Type type;
     Way way;
     int is_param;
+    int global;          /* V0.90: glsl is the name of a uniform of the shader, that every function can read */
 } Var;
 
 typedef struct {
@@ -157,6 +173,18 @@ static char result_name[104];
 static int uses_fmod, counter;
 
 static Buf *functions;                    /* the functions already written, before the main */
+
+/* V0.90: an array given to a function is copied by the GPU at every call: 16 colors for every point of the screen.
+   When it is a uniform, the function reads the uniform itself, and the parameter goes away. Two calls that give
+   different uniforms make two functions. */
+typedef struct {
+    Fun *f;
+    char key[512];       /* the uniform read by each array parameter, or nothing */
+    char glsl[136];
+} Copy;
+static Copy copies_of[512];
+static size_t copy_count;
+static char alias[32][104];               /* for the function about to be written */
 
 static const char *const RESERVED[] = {
     "attribute", "varying", "coherent", "restrict", "readonly", "writeonly", "resource", "atomic_uint", "noperspective",
@@ -198,6 +226,7 @@ static Var *add_var(const char *name, Type t, Way way, int is_param) {
     v->type = t;
     v->way = way;
     v->is_param = is_param;
+    v->global = 0;
     return v;
 }
 
@@ -249,7 +278,7 @@ enum { P_IF = 1, P_OR, P_AND, P_BITOR, P_XOR, P_BITAND, P_EQ, P_CMP, P_SHIFT, P_
 typedef struct { char *s; Type t; int prec; int literal; } Expr;    /* literal: a whole number written as such */
 
 static Expr expression(const AstNode *n);
-static int write_function(Fun *f);
+static int write_function(Fun *f, const char *name);
 
 static Expr made(Buf *b, Type t, int prec) {
     Expr e = { b->s ? b->s : calloc(1, 1), t, prec, 0 };
@@ -557,6 +586,17 @@ static Expr construct(const char *name, Type t, Expr *a, size_t count) {
     return join(glsl, a, count, t);
 }
 
+/* is this name used anywhere in the function? */
+static int names_it(const AstNode *n, const char *name) {
+    if (n->text) {
+        char g[104];
+        glsl_name(n->text, g, sizeof(g));
+        if (strcmp(g, name) == 0) return 1;
+    }
+    for (size_t i = 0; i < n->child_count; i++) if (n->children[i] && names_it(n->children[i], name)) return 1;
+    return 0;
+}
+
 static Expr user_call(Fun *f, const AstNode *n, Expr *a, size_t count) {
     const AstNode *fn = f->fn;
     size_t want = fn->child_count - 1;
@@ -578,10 +618,54 @@ static Expr user_call(Fun *f, const AstNode *n, Expr *a, size_t count) {
             if (!same(a[i].t, t)) oops("argument '%s' of %s() is %s, got %s", name, fn->text, type_text(t), type_text(a[i].t));
         }
     }
-    if (failed || !write_function(f)) return nothing();
-    char glsl[104];
+    if (failed) return nothing();
+    if (f->state == 1) { oops("'%s' calls itself: a GPU has no recursion, write a loop", fn->text); return nothing(); }
+    char key[512] = "", now[32][104];
+    Expr left[32];
+    size_t kept = 0;
+    memset(now, 0, sizeof(now));
+    for (size_t i = 0; i < count; i++) {
+        const AstNode *arg = n->children[i], *p = fn->children[i];
+        Way way;
+        Type t;
+        read_param(p->type_name, &way, &t);
+        Var *v = t.count && way == WAY_IN && arg->kind == AST_IDENTIFIER ? find_var(arg->text) : NULL;
+        if (v && v->global && strlen(key) + strlen(v->glsl) + 24 < sizeof(key)) {
+            char own[104];
+            int hidden = 0;
+            glsl_name(p->text, own, sizeof(own));
+            /* a variable of the function with the name of the uniform would hide it */
+            if (strcmp(own, v->glsl) != 0)
+                for (size_t k = 0; k <= want && !hidden; k++) hidden = names_it(fn->children[k], v->glsl);
+            if (!hidden) {
+                strcpy(now[i], v->glsl);
+                sprintf(key + strlen(key), "%zu=%s,", i, v->glsl);
+            }
+        }
+        if (!now[i][0]) left[kept++] = a[i];
+    }
+    size_t others = 0;
+    for (size_t i = 0; i < copy_count; i++) {
+        if (copies_of[i].f != f) continue;
+        if (strcmp(copies_of[i].key, key) == 0) return join(copies_of[i].glsl, left, kept, f->result);
+        others++;
+    }
+    if (copy_count == sizeof(copies_of) / sizeof(copies_of[0])) { oops("too many functions"); return nothing(); }
+    Copy *c = &copies_of[copy_count++];
+    char glsl[104], name[136];
+    c->f = f;
+    strcpy(c->key, key);
     glsl_name(fn->text, glsl, sizeof(glsl));
-    return join(glsl, a, count, f->result);
+    snprintf(name, sizeof(name), "%s", glsl);
+    while (others) {                                                 /* a name that nothing else has */
+        snprintf(name, sizeof(name), "%s_v%zu", glsl, ++others);
+        if (!names_it(prog, name)) break;
+    }
+    strcpy(c->glsl, name);
+    f->state = 0;
+    memcpy(alias, now, sizeof(alias));
+    if (!write_function(f, name)) return nothing();
+    return join(name, left, kept, f->result);
 }
 
 static Expr call(const AstNode *n) {
@@ -915,6 +999,7 @@ static void statement(Buf *b, const AstNode *n, int depth, int last) {
             if (n->text[0] == '@') { oops("a shader function gives back one value: use out[...] parameters for the others"); return; }
             Expr e = expression(n->children[0]);
             Type t = e.t;
+            t.half = 0;                                  /* let y = x: 32 bits, unless the program says demi */
             if (!failed && n->type_name) {
                 Way way;
                 if (!read_param(n->type_name, &way, &t) || way != WAY_IN || t.count) oops("'%s' is not a type of a shader variable", n->type_name);
@@ -924,7 +1009,7 @@ static void statement(Buf *b, const AstNode *n, int depth, int last) {
             if (!failed && find_fun(n->text) && !glsl_is_shader(find_fun(n->text)->fn)) oops("'%s' is already a function", n->text);
             if (!failed && add_var(n->text, t, WAY_IN, 0)) {
                 indent(b, depth);
-                putf(b, "%s %s = ", type_glsl(t), vars[var_count - 1].glsl);
+                putf(b, "%s %s = ", type_decl(t), vars[var_count - 1].glsl);
                 put(b, e.s);
                 put(b, ";\n");
             }
@@ -1044,7 +1129,7 @@ static int function_type(const AstNode *fn, Type *t) {
     return 1;
 }
 
-static int write_function(Fun *f) {
+static int write_function(Fun *f, const char *name) {
     if (f->state == 2) return 1;
     const AstNode *fn = f->fn;
     if (f->state == 1) { oops("'%s' calls itself: a GPU has no recursion, write a loop", fn->text); return 0; }
@@ -1065,11 +1150,25 @@ static int write_function(Fun *f) {
     now_line = fn->line;
     now_file = fn->file;
 
+    char given[32][104];
+    memcpy(given, alias, sizeof(given));
+    memset(alias, 0, sizeof(alias));
     Buf b = { 0 };
-    char name[104];
+    int written = 0;
     if (is_builtin(fn->text)) oops("'%s' is a function of the GPU: give yours another name", fn->text);
-    glsl_name(fn->text, name, sizeof(name));
-    putf(&b, "%s %s(", type_glsl(f->result), name);
+    if (table_is(fn)) {                                            /* V0.91: its values, before the function that reads them */
+        long rows = 0, columns = 0;
+        table_size(fn, &rows, &columns);
+        long n = rows * (columns ? columns : 1);
+        const char *type = type_decl(f->result);
+        char *values = table_values_glsl(fn);
+        if (n > 4096) oops("the table '%s' has %ld values: give more than 4096 in a texture", fn->text, n);
+        putf(&b, "const %s %s_[%ld] = %s[%ld](", type, name, n, type_glsl(f->result), n);
+        put(&b, values ? values : "");
+        put(&b, ");\n");
+        free(values);
+    }
+    putf(&b, "%s %s(", type_decl(f->result), name);
     size_t params = fn->child_count - 1;
     for (size_t i = 0; i < params && !failed; i++) {
         const AstNode *p = fn->children[i];
@@ -1081,12 +1180,19 @@ static int write_function(Fun *f) {
         Var *v = add_var(p->text, t, t.base == T_SAMPLER ? WAY_UNIFORM : way, 1);
         if (!v) break;
         if (t.count) v->way = WAY_UNIFORM;                         /* an array is read, never copied back */
-        if (i) put(&b, ", ");
-        putf(&b, "%s%s %s", way == WAY_OUT ? "out " : "", type_glsl(t), v->glsl);
+        if (i < 32 && given[i][0]) { strcpy(v->glsl, given[i]); v->global = 1; continue; }     /* the uniform itself */
+        if (written++) put(&b, ", ");
+        putf(&b, "%s%s %s", way == WAY_OUT ? "out " : "", type_decl(t), v->glsl);
         if (t.count) putf(&b, "[%d]", t.count);
     }
     put(&b, ") {\n");
-    if (!failed) block(&b, fn->children[params], 1);
+    if (!failed && table_is(fn)) {
+        long rows = 0, columns = 0;
+        table_size(fn, &rows, &columns);
+        const char *i = find_var(fn->children[0]->text)->glsl;
+        if (columns) putf(&b, "    return %s_[clamp(%s, 0, %ld) * %ld + clamp(%s, 0, %ld)];\n", name, i, rows - 1, columns, find_var(fn->children[1]->text)->glsl, columns - 1);
+        else putf(&b, "    return %s_[clamp(%s, 0, %ld)];\n", name, i, rows - 1);
+    } else if (!failed) block(&b, fn->children[params], 1);
     put(&b, "}\n\n");
     if (!failed && f->result.base != T_VOID && !returns(fn->children[params])) {
         now_line = fn->line;
@@ -1122,6 +1228,8 @@ static char *write_shader(Fun *f, int kind) {
     size_t params = fn->child_count - 1;
     Buf head = { 0 }, funcs = { 0 }, body = { 0 }, copies = { 0 };
     for (size_t i = 0; i < fun_count; i++) funs[i].state = 0;
+    copy_count = 0;
+    memset(alias, 0, sizeof(alias));
     functions = &funcs;
     var_count = 0;
     uses_fmod = counter = 0;
@@ -1168,11 +1276,13 @@ static char *write_shader(Fun *f, int kind) {
         read_param(p->type_name, &way, &t);
         if (p->child_count) { oops("default values of parameters do not exist in a shader"); break; }
         if (t.base == T_SAMPLER && way == WAY_OUT) { oops("a sampler is read, not written"); break; }
+        if (t.half) { oops("'%s': demi is for the variables and the functions of a shader, what comes from outside is %s", p->text, type_text(t)); break; }
         if (t.base == T_SAMPLER) way = WAY_UNIFORM;
         if (t.base == T_BOOL && way != WAY_UNIFORM) { oops("'%s': a bool does not go from a shader to the other, use float", p->text); break; }
         if (t.count && way != WAY_UNIFORM) { oops("'%s': an array comes from the page: uniform[%s]", p->text, type_text(t)); break; }
         Var *v = add_var(p->text, t, way, 1);
         if (!v) break;
+        v->global = way == WAY_UNIFORM;
         int flat = is_whole(t) && ((way == WAY_IN && kind == 'f') || (way == WAY_OUT && kind == 'v'));
         if (way == WAY_OUT && kind == 'f') {
             if (gives || many > 1) putf(&head, "layout(location = %d) ", place);
@@ -1278,11 +1388,12 @@ int glsl_file(AstNode *program, const char *input, const char *output) {
     if (!failed && !output) {
         Buf unused = { 0 };
         for (size_t i = 0; i < fun_count; i++) funs[i].state = 0;
+        copy_count = 0;
         functions = &unused;
         shader_kind = root_kind = 0;
         in_fun = NULL;
         var_count = 0;
-        for (size_t i = 0; i < fun_count && !failed; i++) if (!glsl_is_shader(funs[i].fn)) write_function(&funs[i]);
+        for (size_t i = 0; i < fun_count && !failed; i++) if (!glsl_is_shader(funs[i].fn)) write_function(&funs[i], funs[i].fn->text);
         free(unused.s);
     }
     if (js) put(&all, "};\n");

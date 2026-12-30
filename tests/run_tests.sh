@@ -1572,6 +1572,17 @@ cmp build/glsl_test/couleurs.js tests/glsl/couleurs.expected || { printf '%s\n' 
 cat build/glsl_test/dossier/tache.frag build/glsl_test/dossier/place.vert | cmp - tests/glsl/module.expected || { printf '%s\n' 'glsl : ECHEC (module.cl)' >&2; exit 1; }
 ./build/clair tests/glsl/point.cl --glsl -o build/glsl_test/point.js
 cmp build/glsl_test/point.js tests/glsl/point.expected || { printf '%s\n' 'glsl : ECHEC (point.cl)' >&2; exit 1; }
+./build/clair tests/glsl/demi.cl --glsl -o build/glsl_test/demi.js
+cmp build/glsl_test/demi.js tests/glsl/demi.expected || { printf '%s\n' 'glsl : ECHEC (demi.cl)' >&2; exit 1; }
+./build/clair tests/glsl/tables.cl --glsl -o build/glsl_test/tables.js
+cmp build/glsl_test/tables.js tests/glsl/tables.expected || { printf '%s\n' 'glsl : ECHEC (tables.cl)' >&2; exit 1; }
+./build/clair tests/glsl/constantes.cl --glsl -o build/glsl_test/constantes.js
+cmp build/glsl_test/constantes.js tests/glsl/constantes.expected || { printf '%s\n' 'glsl : ECHEC (constantes.cl)' >&2; exit 1; }
+./build/clair tests/tables/tables.cl -o build/tables_v091 > /dev/null
+./build/tables_v091 | cmp - tests/tables/tables.expected || { printf '%s\n' 'tables : ECHEC (tables.cl)' >&2; exit 1; }
+printf 'table A: float = [1.0]\ndef main() -> int {\n    print(A[3])\n    return 0\n}\n' > build/table_faux.cl
+if ./build/clair build/table_faux.cl -o build/table_faux > /dev/null 2>&1; then printf '%s\n' 'tables : ECHEC (un indice hors de la table est accepte)' >&2; exit 1; fi
+printf '%s\n' 'tables.cl : OK -> table NOM: float = [...], rangees, len, modules, valeurs fixes, indice verifie'
 for f in tests/glsl/erreurs/*.cl; do
     if ./build/clair "$f" --glsl --check 2> build/glsl_test/erreur.txt || ! cmp -s build/glsl_test/erreur.txt "${f%.cl}.attendu"; then
         printf '%s\n' "glsl $(basename "$f") : ECHEC (pas le bon message)" >&2

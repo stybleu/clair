@@ -1,0 +1,1 @@
+shader error: 'k': demi is for the variables and the functions of a shader, what comes from outside is float (line 2)

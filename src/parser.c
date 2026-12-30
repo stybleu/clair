@@ -1,3 +1,4 @@
+#include "tables.h"
 #include "glsl.h"
 #include <ctype.h>
 #include "parser.h"
@@ -468,6 +469,7 @@ static AstNode *parse_atom(Parser *p) {
                 if (!ast_add_child(list, item)) { ast_free(item); ast_free(list); return NULL; }
                 if (p->current.kind != TOKEN_COMMA) break;
                 next(p);
+                if (p->current.kind == TOKEN_RBRACKET) break;          /* V0.91: [1, 2,] as in Python */
             }
         }
 
@@ -3030,6 +3032,40 @@ AstNode *parser_parse_program(Parser *p) {
                     ast_free(ret); ast_free(zero); ast_free(fn); ast_free(program);
                     return NULL;
                 }
+                continue;
+            }
+        }
+        /* V0.91: table NAME: float = [...] */
+        if (p->current.kind == TOKEN_IDENTIFIER && p->current.length == 5 && strncmp(p->current.start, "table", 5) == 0) {
+            Lexer ahead = p->lexer;
+            Token after = lexer_next(&ahead);
+            if (after.kind == TOKEN_IDENTIFIER) {
+                size_t line = p->current.line, column = p->current.column;
+                next(p);
+                AstNode *name = ast_new(AST_IDENTIFIER, p->current.start, p->current.length), *list = NULL, *fn = NULL;
+                char type[16] = "", why[200] = "write table NAME: float = [1.0, 2.0]";
+                next(p);
+                if (name && p->current.kind == TOKEN_COLON) {
+                    next(p);
+                    snprintf(type, sizeof(type), "%.*s", (int)p->current.length, p->current.start);
+                    next(p);
+                    if (p->current.kind == TOKEN_EQUAL) {
+                        next(p);
+                        list = parse_expression(p);
+                        if (list) fn = table_make(name, type, list, why, sizeof(why));
+                    }
+                }
+                ast_free(list);
+                if (fn) { fn->line = line; fn->file = ast_current_file; }
+                if (!fn || !ast_add_child(program, fn)) {
+                    fprintf(stderr, "parse error at %zu:%zu: table %s: %s\n", line, column, name ? name->text : "?", why);
+                    p->had_error = 1;
+                    ast_free(name);
+                    ast_free(fn);
+                    ast_free(program);
+                    return NULL;
+                }
+                ast_free(name);
                 continue;
             }
         }

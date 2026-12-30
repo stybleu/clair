@@ -1,0 +1,41 @@
+/* Written by Clair from tables.cl: change that file, not this one. */
+const tables = {
+  ciel: `#version 300 es
+precision highp float;
+precision highp int;
+
+out vec4 couleur;
+in vec2 q;
+uniform vec3 jour[4];
+uniform vec3 nuit[4];
+
+vec3 lit(float l) {
+    int i = min(int(l * 3.0), 2);
+    return mix(jour[i], jour[i + 1], l * 3.0 - float(i));
+}
+
+vec3 lit_v2(float l) {
+    int i = min(int(l * 3.0), 2);
+    return mix(nuit[i], nuit[i + 1], l * 3.0 - float(i));
+}
+
+vec3 deux(float a, float b) {
+    return lit(a) + lit(b);
+}
+
+vec3 lit_v3(float l, vec3 t[4]) {
+    int i = min(int(l * 3.0), 2);
+    return mix(t[i], t[i + 1], l * 3.0 - float(i));
+}
+
+vec3 cache(vec3 t[4], float l) {
+    float jour = l * 2.0;
+    return lit_v3(jour, t);
+}
+
+void main() {
+    vec3 c = lit(q.x) + lit_v2(q.y) + deux(q.x, q.y) + cache(jour, q.x);
+    couleur = vec4(c, 1.0);
+}
+`,
+};
