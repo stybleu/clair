@@ -1,0 +1,131 @@
+/* Written by Clair from couleurs.cl: change that file, not this one. */
+const couleurs = {
+  boule: `struct Uniformes {
+    cam: mat3x3f,
+    c: vec3f,
+};
+
+@group(0) @binding(0) var<uniform> uni: Uniformes;
+
+struct Sortie {
+    @builtin(position) position: vec4f,
+    @location(0) w: vec3f,
+};
+
+var<private> gl_VertexID: i32;
+var<private> gl_PointSize: f32;                          // WebGPU draws its points one pixel wide
+
+// WebGPU draws as WebGL 2 does: the page turns the image over, and z goes from 0 to w
+fn clair_webgpu(p: vec4f) -> vec4f {
+    return vec4f(p.x, -p.y, (p.z + p.w) * 0.5, p.w);
+}
+
+@vertex
+fn boule(@location(0) p: vec2f, @builtin(vertex_index) clair_vertex_index: u32) -> Sortie {
+    gl_VertexID = i32(clair_vertex_index);
+    var sortie: Sortie;
+    sortie.w = uni.c + vec3f(p, 0.0);
+    let v = sortie.w * uni.cam;
+    if (gl_VertexID == 7) {
+        sortie.position = clair_webgpu(vec4f(2.0));
+        return sortie;
+    }
+    gl_PointSize = 2.0 + v.z;
+    sortie.position = clair_webgpu(vec4f(v.xy, 0.0, v.z));
+    return sortie;
+}
+`,
+  disque: `diagnostic(off, derivative_uniformity);
+
+struct Uniformes {
+    @align(16) lampes: array<vec4f, 8>,
+    nb: i32,
+};
+
+@group(1) @binding(0) var<uniform> uni: Uniformes;
+@group(1) @binding(1) var carte: texture_3d<f32>;
+@group(1) @binding(2) var carte_sampler: sampler;
+
+struct Sortie {
+    @location(0) couleur: vec4f,
+    @location(1) detail: vec4f,
+};
+
+fn bruit(p: vec3f) -> f32 {
+    return fract(sin(dot(p, vec3f(12.9, 78.2, 37.7))) * 43758.5);
+}
+
+fn lumiere(p: vec3f, clair: ptr<function, vec3f>, carte: texture_3d<f32>, carte_sampler: sampler) -> f32 {
+    var s = 0.0;
+    for (var i = 0; i < 4; i++) {
+        s += bruit(p * f32(i + 1)) / f32(i + 1);
+        if (s > 3.0) {
+            break;
+        }
+    }
+    (*clair) = textureSample(carte, carte_sampler, p).rgb * 2.0;
+    return s % 1.0;
+}
+
+@fragment
+fn disque(@location(0) w: vec3f) -> Sortie {
+    var w_ici = w;
+    var sortie: Sortie;
+    let r = length(w_ici.xy);
+    if (r > 1.0) {
+        discard;
+    }
+    var c = vec3f(1.0);
+    let g = lumiere(w_ici, &c, carte, carte_sampler);
+    for (var tour_1 = 0; tour_1 < 8; tour_1++) {
+        let l = uni.lampes[tour_1];
+        c += l.rgb * l.w;
+    }
+    for (var k = uni.nb - 1; k > -1; k -= 2) {
+        let part_2 = c.xy * 0.5;
+        c.x = part_2.x;
+        c.y = part_2.y;
+    }
+    w_ici.x = 3.0;
+    let e = select(vec3f(0.2), c.rgb, g > 0.5 && !(r < 0.2));
+    var n = vec3u(3u) * 1664525u + 1013904223u;
+    n = n ^ (n >> vec3u(16u));
+    let sample = -(-r) - (g - r) / (2.0 / g);
+    sortie.detail = vec4f(clamp(e, vec3f(0.0), vec3f(1.0, 2.0, 3.141592653589793)), min(0.0, r) + f32(max(n.x, 3u)));
+    sortie.couleur = vec4f(mix(e, c, 0.5), 1.0 - (r - 0.5) * -g + sample + atan2(w_ici.y, w_ici.x) + f32(i32(r) / 2));
+    return sortie;
+}
+`,
+};
+
+/*
+ * WebGPU: for each shader, its @group ; the @location of what comes in (entrees) and goes out (sorties) ;
+ * its uniforms in one buffer at @binding(0): [byte, type, number of elements] ; its textures: [binding of
+ * the texture, of its sampler] ; its buffers: [binding, type, access].  couleurs.remplis("shader", { name: value })
+ * gives the bytes of the uniforms for device.queue.writeBuffer(), the values written as for gl.uniform*v.
+ * The page turns the canvas over (transform: scaleY(-1)) and draws with frontFace: "cw", as WebGL 2 does.
+ */
+Object.defineProperty(couleurs, "places", { value: {
+  boule: { groupe: 0, entrees: { p: [0, "vec2"] }, sorties: { w: [0, "vec3"] }, octets: 64, uniformes: { cam: [0, "mat3"], c: [48, "vec3"] } },
+  disque: { groupe: 1, entrees: { w: [0, "vec3"] }, sorties: { couleur: [0, "vec4"], detail: [1, "vec4"] }, octets: 144, uniformes: { lampes: [0, "vec4", 8], nb: [128, "int"] }, textures: { carte: [1, 2] } },
+} });
+Object.defineProperty(couleurs, "remplis", {
+  value: function (nom, valeurs) {
+    const p = this.places[nom];
+    if (!p) throw new Error("remplis : pas de shader " + nom);
+    const octets = new ArrayBuffer(p.octets || 16), f = new Float32Array(octets), i = new Int32Array(octets), u = new Uint32Array(octets);
+    for (const k in valeurs) {
+      const d = p.uniformes && p.uniformes[k];
+      if (!d) throw new Error(nom + " : pas d'uniform " + k);
+      const [place, type, nombre] = d, v = valeurs[k], liste = typeof v === "object" ? v : [v];
+      const vue = type[0] === "i" ? i : type[0] === "u" || type[0] === "b" ? u : f;
+      const n = type === "u32" || !/\d$/.test(type) ? 1 : +type[type.length - 1];
+      const matrice = type.startsWith("mat"), colonne = n === 2 ? 2 : 4, pas = matrice ? n * colonne : 4;
+      let j = 0;
+      for (let e = 0; e < (nombre || 1); e++)
+        for (let c = 0; c < (matrice ? n : 1); c++)
+          for (let r = 0; r < n; r++) vue[place / 4 + e * pas + c * colonne + r] = +liste[j++];
+    }
+    return octets;
+  }
+});

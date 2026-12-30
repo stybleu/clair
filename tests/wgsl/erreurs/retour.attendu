@@ -1,0 +1,1 @@
+shader error: a @compute function gives back nothing: it writes its results in a buffer[...] (line 2)

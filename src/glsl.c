@@ -9,6 +9,7 @@
 #include <sys/stat.h>
 
 int glsl_mode = 0;
+int glsl_wgsl = 0;                        /* V0.92: 1: the same shaders, written in WGSL for WebGPU */
 
 /* ---------- Types ---------- */
 
@@ -30,20 +31,20 @@ static int is_floats(Type t) { return t.base == T_FLOAT && !t.count; }
 static int is_whole(Type t) { return (t.base == T_INT || t.base == T_UINT) && !t.count; }
 static int is_number(Type t) { return is_floats(t) || is_whole(t); }
 
-static const struct { const char *clair, *glsl; Base base; int n; } TYPES[] = {
-    { "void", "void", T_VOID, 1 },   { "bool", "bool", T_BOOL, 1 },
-    { "int", "int", T_INT, 1 },      { "i32", "int", T_INT, 1 },
-    { "u32", "uint", T_UINT, 1 },    { "float", "float", T_FLOAT, 1 },
-    { "float32", "float", T_FLOAT, 1 },
-    { "vec2", "vec2", T_FLOAT, 2 },  { "vec3", "vec3", T_FLOAT, 3 },  { "vec4", "vec4", T_FLOAT, 4 },
-    { "ivec2", "ivec2", T_INT, 2 },  { "ivec3", "ivec3", T_INT, 3 },  { "ivec4", "ivec4", T_INT, 4 },
-    { "uvec2", "uvec2", T_UINT, 2 }, { "uvec3", "uvec3", T_UINT, 3 }, { "uvec4", "uvec4", T_UINT, 4 },
-    { "bvec2", "bvec2", T_BOOL, 2 }, { "bvec3", "bvec3", T_BOOL, 3 }, { "bvec4", "bvec4", T_BOOL, 4 },
-    { "mat2", "mat2", T_MAT, 2 },    { "mat3", "mat3", T_MAT, 3 },    { "mat4", "mat4", T_MAT, 4 },
-    { "sampler2D", "sampler2D", T_SAMPLER, S_2D },          { "samplerCube", "samplerCube", T_SAMPLER, S_CUBE },
-    { "sampler3D", "sampler3D", T_SAMPLER, S_3D },          { "sampler2DArray", "sampler2DArray", T_SAMPLER, S_ARRAY },
-    { "sampler2DShadow", "sampler2DShadow", T_SAMPLER, S_SHADOW },
-    { "isampler2D", "isampler2D", T_SAMPLER, S_I2D },       { "usampler2D", "usampler2D", T_SAMPLER, S_U2D },
+static const struct { const char *clair, *glsl; Base base; int n; const char *wgsl; } TYPES[] = {
+    { "void", "void", T_VOID, 1, "" },   { "bool", "bool", T_BOOL, 1, "bool" },
+    { "int", "int", T_INT, 1, "i32" },      { "i32", "int", T_INT, 1, "i32" },
+    { "u32", "uint", T_UINT, 1, "u32" },    { "float", "float", T_FLOAT, 1, "f32" },
+    { "float32", "float", T_FLOAT, 1, "f32" },
+    { "vec2", "vec2", T_FLOAT, 2, "vec2f" },  { "vec3", "vec3", T_FLOAT, 3, "vec3f" },  { "vec4", "vec4", T_FLOAT, 4, "vec4f" },
+    { "ivec2", "ivec2", T_INT, 2, "vec2i" },  { "ivec3", "ivec3", T_INT, 3, "vec3i" },  { "ivec4", "ivec4", T_INT, 4, "vec4i" },
+    { "uvec2", "uvec2", T_UINT, 2, "vec2u" }, { "uvec3", "uvec3", T_UINT, 3, "vec3u" }, { "uvec4", "uvec4", T_UINT, 4, "vec4u" },
+    { "bvec2", "bvec2", T_BOOL, 2, "vec2<bool>" }, { "bvec3", "bvec3", T_BOOL, 3, "vec3<bool>" }, { "bvec4", "bvec4", T_BOOL, 4, "vec4<bool>" },
+    { "mat2", "mat2", T_MAT, 2, "mat2x2f" },    { "mat3", "mat3", T_MAT, 3, "mat3x3f" },    { "mat4", "mat4", T_MAT, 4, "mat4x4f" },
+    { "sampler2D", "sampler2D", T_SAMPLER, S_2D, "texture_2d<f32>" },          { "samplerCube", "samplerCube", T_SAMPLER, S_CUBE, "texture_cube<f32>" },
+    { "sampler3D", "sampler3D", T_SAMPLER, S_3D, "texture_3d<f32>" },          { "sampler2DArray", "sampler2DArray", T_SAMPLER, S_ARRAY, "texture_2d_array<f32>" },
+    { "sampler2DShadow", "sampler2DShadow", T_SAMPLER, S_SHADOW, "texture_depth_2d" },
+    { "isampler2D", "isampler2D", T_SAMPLER, S_I2D, "texture_2d<i32>" },       { "usampler2D", "usampler2D", T_SAMPLER, S_U2D, "texture_2d<u32>" },
 };
 #define TYPE_COUNT (sizeof(TYPES) / sizeof(TYPES[0]))
 
@@ -63,6 +64,29 @@ static const char *type_decl(Type t) {
     return out;
 }
 
+/* V0.92: the same type in WGSL (vec3f, mat4x4f, texture_2d<f32>) */
+static const char *type_wgsl(Type t) {
+    for (size_t i = 0; i < TYPE_COUNT; i++)
+        if (TYPES[i].base == t.base && TYPES[i].n == t.n) return TYPES[i].wgsl;
+    return "?";
+}
+
+/* the type written in the shader, in the language asked for */
+static const char *type_out(Type t) { return glsl_wgsl ? type_wgsl(t) : type_glsl(t); }
+
+/*
+ * V0.92: an array in WGSL.  A uniform buffer wants 16 bytes between two elements, so an array of float, vec2
+ * or vec3 is kept as an array of vec4 (the page gives each element in 16 bytes), and read with .x, .xy or .xyz ;
+ * the bools are kept as u32.  The functions that receive such an array take it in the same form.
+ */
+static int padded(Type t) { return t.count > 0 && t.base != T_MAT && (t.n < 4 || t.base == T_BOOL); }
+static void array_wgsl(Type t, char *out, size_t size) {
+    const char *element = t.base == T_MAT ? type_wgsl(ty(T_MAT, t.n)) : t.base == T_FLOAT ? "vec4f" : t.base == T_INT ? "vec4i" : "vec4u";
+    if (!padded(t) && t.base != T_MAT) element = type_wgsl(ty(t.base, t.n));
+    if (t.count < 0) snprintf(out, size, "array<%s>", type_wgsl(ty(t.base, t.n)));       /* buffer[...]: as it is */
+    else snprintf(out, size, "array<%s, %d>", element, t.count);
+}
+
 static const char *type_text(Type t) {                /* for the messages, in the words of Clair */
     static char text[4][48];
     static int turn;
@@ -70,7 +94,8 @@ static const char *type_text(Type t) {                /* for the messages, in th
     const char *name = t.base == T_NONE ? "nothing" : "?";
     for (size_t i = 0; i < TYPE_COUNT; i++)
         if (TYPES[i].base == t.base && TYPES[i].n == t.n) { name = TYPES[i].clair; break; }
-    if (t.count) snprintf(out, 48, "%s[%d]", name, t.count);
+    if (t.count < 0) snprintf(out, 48, "buffer[%s]", name);                  /* V0.92 */
+    else if (t.count) snprintf(out, 48, "%s[%d]", name, t.count);
     else snprintf(out, 48, "%s", name);
     return out;
 }
@@ -91,13 +116,19 @@ static int read_type(const char *s, size_t n, Type *out) {
     return 0;
 }
 
-typedef enum { WAY_IN, WAY_UNIFORM, WAY_OUT } Way;
+typedef enum { WAY_IN, WAY_UNIFORM, WAY_OUT, WAY_BUFFER } Way;
 
 static int read_param(const char *s, Way *way, Type *out) {
     size_t n = strlen(s);
     *way = WAY_IN;
     if (strncmp(s, "uniform[", 8) == 0) { *way = WAY_UNIFORM; s += 8; n -= 9; }
     else if (strncmp(s, "out[", 4) == 0) { *way = WAY_OUT; s += 4; n -= 5; }
+    else if (strncmp(s, "buffer[", 7) == 0) {               /* V0.92: buffer[float], the memory of a @compute */
+        *way = WAY_BUFFER;
+        if (!read_type(s + 7, n - 8, out) || out->count) return 0;
+        out->count = -1;
+        return 1;
+    }
     return read_type(s, n, out);
 }
 
@@ -196,6 +227,30 @@ static const char *const RESERVED[] = {
     "main", "uint", "buffer", "shared", NULL
 };
 
+/* V0.92: the words WGSL keeps for itself, its types and functions, and the names the translation writes */
+static const char *const RESERVED_WGSL[] = {
+    "alias", "break", "case", "const", "const_assert", "continue", "continuing", "default", "diagnostic", "discard", "else",
+    "enable", "false", "fn", "for", "if", "let", "loop", "override", "requires", "return", "struct", "switch", "true", "var",
+    "while", "NULL", "Self", "abstract", "active", "alignas", "alignof", "as", "asm", "asm_fragment", "async", "attribute",
+    "auto", "await", "become", "binding_array", "cast", "catch", "class", "co_await", "co_return", "co_yield", "coherent",
+    "column_major", "common", "compile", "compile_fragment", "concept", "const_cast", "consteval", "constexpr", "constinit",
+    "crate", "debugger", "decltype", "delete", "demote", "demote_to_helper", "do", "dynamic_cast", "enum", "explicit",
+    "export", "extends", "extern", "external", "fallthrough", "filter", "final", "finally", "friend", "from", "fxgroup", "get",
+    "goto", "groupshared", "highp", "impl", "implements", "import", "inline", "instanceof", "interface", "layout", "lowp",
+    "macro", "macro_rules", "match", "mediump", "meta", "mod", "module", "move", "mut", "mutable", "namespace", "new", "nil",
+    "noexcept", "noinline", "nointerpolation", "noperspective", "null", "nullptr", "of", "operator", "package", "packoffset",
+    "partition", "pass", "patch", "pixelfragment", "precise", "precision", "premerge", "priv", "protected", "pub", "public",
+    "readonly", "ref", "regardless", "register", "reinterpret_cast", "require", "resource", "restrict", "self", "set",
+    "shared", "sizeof", "smooth", "snorm", "static", "static_assert", "static_cast", "std", "subroutine", "super", "target",
+    "template", "this", "thread_local", "throw", "trait", "try", "type", "typedef", "typeid", "typename", "typeof", "union",
+    "unless", "unorm", "unsafe", "unsized", "use", "using", "varying", "virtual", "volatile", "wgsl", "where", "with",
+    "writeonly", "yield", "f32", "f16", "i32", "u32", "bool", "array", "atomic", "ptr", "sampler", "sampler_comparison",
+    "function", "private", "workgroup", "uniform", "storage", "read", "write", "read_write", "select", "atan2", "bitcast",
+    "arrayLength", "inverseSqrt", "faceForward", "dpdx", "dpdy", "textureSample", "textureSampleLevel", "textureSampleBias",
+    "textureSampleCompare", "textureSampleCompareLevel", "textureLoad", "textureDimensions", "textureNumLayers",
+    "uni", "Uniformes", "sortie", "Sortie", "main", NULL
+};
+
 /* a name of Clair in GLSL: orbite.f is orbite_f, sample is sample_ */
 static void glsl_name(const char *name, char *out, size_t size) {
     size_t n = 0;
@@ -207,8 +262,54 @@ static void glsl_name(const char *name, char *out, size_t size) {
     }
     out[n] = '\0';
     int clash = strncmp(out, "gl_", 3) == 0;
+    if (glsl_wgsl) {                                       /* V0.92: and clair_..., the names of the translation */
+        /* vec3, vec3f, mat4x4f: the types of WGSL */
+        int vm = (strncmp(out, "vec", 3) == 0 && out[3] >= '2' && out[3] <= '4' && (!out[4] || (strchr("fiuh", out[4]) && !out[5]))) ||
+                 (strncmp(out, "mat", 3) == 0 && out[3] >= '2' && out[3] <= '4' && out[4] == 'x' && out[5] >= '2' && out[5] <= '4' &&
+                  (!out[6] || (strchr("fh", out[6]) && !out[7])));
+        clash = clash || vm || strncmp(out, "clair_", 6) == 0 || strncmp(out, "texture", 7) == 0 || (out[0] == '_' && out[1] == '\0');
+        for (size_t i = 0; RESERVED_WGSL[i] && !clash; i++) clash = strcmp(out, RESERVED_WGSL[i]) == 0;
+    } else
     for (size_t i = 0; RESERVED[i] && !clash; i++) clash = strcmp(out, RESERVED[i]) == 0;
     if (clash) { out[n++] = '_'; out[n] = '\0'; }
+}
+
+/* ---------- V0.92: what WGSL needs besides ---------- */
+
+/* the small functions a shader in WGSL needs (mod, inverse...), each written once, before the others */
+static Buf *helpers;
+static char helper_names[48][40];
+static int helper_count;
+
+static void helper(const char *name, const char *fmt, ...) {
+    for (int i = 0; i < helper_count; i++) if (strcmp(helper_names[i], name) == 0) return;
+    if (helper_count == (int)(sizeof(helper_names) / sizeof(helper_names[0])) || !helpers) return;
+    snprintf(helper_names[helper_count++], sizeof(helper_names[0]), "%s", name);
+    char tmp[2048];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(tmp, sizeof(tmp), fmt, ap);
+    va_end(ap);
+    put(helpers, tmp);
+}
+
+/* the place (@location) of each value going from a @vertex to a @fragment: the same name, the same place */
+static char loc_names[64][96];
+static int loc_places[64], loc_count;
+
+static int varying_place(const char *name) {
+    for (int i = 0; i < loc_count; i++) if (strcmp(loc_names[i], name) == 0) return loc_places[i];
+    return 0;
+}
+
+/* the WGSL that reads the element at e of an array kept in 16 bytes per element */
+static void put_element_wgsl(Buf *b, Type t, const char *element) {
+    static const char *const PART[] = { "", ".x", ".xy", ".xyz", "" };
+    if (t.base == T_BOOL) {
+        if (t.n == 1) putf(b, "(%s.x != 0u)", element);
+        else putf(b, "(%s%s != vec%du(0u))", element, PART[t.n], t.n);
+    } else if (padded(t)) putf(b, "%s%s", element, PART[t.n]);
+    else put(b, element);
 }
 
 static Var *find_var(const char *name) {
@@ -241,7 +342,20 @@ static const struct { const char *name; Base base; int n, kind, written; } GL[] 
     { "gl_FragCoord", T_FLOAT, 4, 'f', 0 }, { "gl_PointCoord", T_FLOAT, 2, 'f', 0 }, { "gl_FrontFacing", T_BOOL, 1, 'f', 0 },
     { "gl_FragDepth", T_FLOAT, 1, 'f', 1 }, { "gl_VertexID", T_INT, 1, 'v', 0 }, { "gl_InstanceID", T_INT, 1, 'v', 0 },
     { "gl_PointSize", T_FLOAT, 1, 'v', 1 }, { "gl_Position", T_FLOAT, 4, 'v', 1 },
+    /* V0.92: in a @compute, the place of this run among all, in its group, its group, the number of groups */
+    { "gl_GlobalInvocationID", T_UINT, 3, 'c', 0 }, { "gl_LocalInvocationID", T_UINT, 3, 'c', 0 },
+    { "gl_WorkGroupID", T_UINT, 3, 'c', 0 }, { "gl_NumWorkGroups", T_UINT, 3, 'c', 0 },
+    { "gl_LocalInvocationIndex", T_UINT, 1, 'c', 0 },
 };
+
+/* V0.92: in WGSL, what a shader writes goes into its Sortie when it has one */
+static int has_output_struct;
+
+static const char *gl_wgsl(const char *name) {
+    if (strcmp(name, "gl_Position") == 0) return has_output_struct ? "sortie.position" : "gl_Position";
+    if (strcmp(name, "gl_FragDepth") == 0) return "sortie.profondeur";
+    return name;                                  /* the others are kept in a var<private> of the same name */
+}
 
 /* ---------- The functions of GLSL ----------
  * g: float or vecN, all the g alike (a number spreads to them) ; f: float ; i: int, ivecN, uint, uvecN or g ;
@@ -295,7 +409,7 @@ static void to(Expr *e, Base base) {
     if (e->literal && base == T_FLOAT) { put(&b, e->s); put(&b, ".0"); }
     else if (e->literal && base == T_UINT) { put(&b, e->s); put(&b, "u"); }
     else if (base == T_FLOAT) {
-        putf(&b, "%s(", type_glsl(ty(T_FLOAT, e->t.n)));
+        putf(&b, "%s(", type_out(ty(T_FLOAT, e->t.n)));
         put(&b, e->s);
         put(&b, ")");
     } else return;
@@ -312,6 +426,63 @@ static void put_expr(Buf *b, const Expr *e, int at_least) {
     if (e->prec < at_least) put(b, ")");
 }
 
+/*
+ * V0.92: WGSL wants more parentheses than GLSL: no a & b == c, no a ^ b >> 2, no a && b || c ; the sides
+ * of & | ^ << >> are single values, those of == < && || comparisons.  left: the side before the operator.
+ */
+static int wgsl_side_ok(int prec, int op, int left) {
+    switch (op) {
+        case P_OR: case P_AND: return (left && prec == op) || prec >= P_EQ;
+        case P_BITOR: case P_XOR: case P_BITAND: return (left && prec == op) || prec >= P_UNARY;
+        case P_EQ: case P_CMP: return prec >= P_SHIFT;
+        case P_SHIFT: return prec >= P_UNARY;
+        case P_ADD: return prec >= (left ? P_ADD : P_MUL);
+        case P_MUL: return prec >= (left ? P_MUL : P_UNARY);
+        default: return prec >= op;
+    }
+}
+
+static void put_side(Buf *b, const Expr *e, int op, int left) {
+    if (!glsl_wgsl) { put_expr(b, e, left ? op : op + 1); return; }
+    int ok = wgsl_side_ok(e->prec, op, left);
+    if (!ok) put(b, "(");
+    put(b, e->s);
+    if (!ok) put(b, ")");
+}
+
+/* V0.92: a number where WGSL wants a vector of n alike: vec3f(x) */
+static void spread_to(Expr *e, int n) {
+    if (e->t.n == n || e->t.n != 1 || e->t.count || e->t.base == T_MAT) return;
+    Buf b = { 0 };
+    putf(&b, "%s(%s)", type_wgsl(ty(e->t.base, n)), e->s);
+    free(e->s);
+    e->s = b.s;
+    e->t.n = n;
+    e->prec = P_ATOM;
+    e->literal = 0;
+}
+
+/* V0.92: a matrix and a number, or two matrices divided: WGSL does it column by column */
+static int matrix_helper(Buf *b, const char *op, const Expr *l, const Expr *r) {
+    int n = l->t.base == T_MAT ? l->t.n : r->t.n;
+    const char *word = op[0] == '+' ? "plus" : op[0] == '-' ? "moins" : "div";
+    char name[40];
+    const char *ms = l->t.base == T_MAT && r->t.base == T_MAT ? "mm" : l->t.base == T_MAT ? "ms" : "sm";
+    snprintf(name, sizeof(name), "clair_mat%d_%s_%s", n, word, ms);
+    char cols[256] = "";
+    for (int i = 0; i < n; i++) {
+        char one[64];
+        snprintf(one, sizeof(one), "%sa%s %s b%s", i ? ", " : "", ms[0] == 'm' ? (i == 0 ? "[0]" : i == 1 ? "[1]" : i == 2 ? "[2]" : "[3]") : "",
+                 op, ms[1] == 'm' ? (i == 0 ? "[0]" : i == 1 ? "[1]" : i == 2 ? "[2]" : "[3]") : "");
+        strcat(cols, one);
+    }
+    const char *mat = type_wgsl(ty(T_MAT, n));
+    helper(name, "fn %s(a: %s, b: %s) -> %s {\n    return %s(%s);\n}\n\n", name, ms[0] == 'm' ? mat : "f32", ms[1] == 'm' ? mat : "f32",
+           mat, mat, cols);
+    putf(b, "%s(%s, %s)", name, l->s, r->s);
+    return P_ATOM;
+}
+
 static Expr variable(const AstNode *n) {
     Buf b = { 0 };
     Var *v = find_var(n->text);
@@ -321,8 +492,8 @@ static Expr variable(const AstNode *n) {
         /* V0.88: an ordinary function reads them too, when the shader that calls it has them */
         if (GL[i].kind != (shader_kind ? shader_kind : root_kind ? root_kind : GL[i].kind))
             oops("%s is read in a @%s shader only", n->text,
-                 GL[i].kind == 'v' ? "vertex" : "fragment");
-        put(&b, n->text);
+                 GL[i].kind == 'v' ? "vertex" : GL[i].kind == 'c' ? "compute" : "fragment");
+        put(&b, glsl_wgsl ? gl_wgsl(n->text) : n->text);
         return made(&b, ty(GL[i].base, GL[i].n), P_ATOM);
     }
     oops("undefined variable '%s'", n->text);
@@ -352,6 +523,21 @@ static Expr binary(const AstNode *n) {
         t = l.t.n > 1 ? l.t : r.t;
         if (shift) t = l.t;
         prec = shift ? P_SHIFT : op[0] == '&' ? P_BITAND : op[0] == '^' ? P_XOR : P_BITOR;
+        if (glsl_wgsl && shift && r.t.base != T_UINT) {          /* V0.92: WGSL shifts by a u32 */
+            if (r.literal) to(&r, T_UINT);
+            if (r.t.base != T_UINT) {
+                Buf u = { 0 };
+                putf(&u, "%s(%s)", type_wgsl(ty(T_UINT, r.t.n)), r.s);
+                free(r.s);
+                r.s = u.s;
+                r.t.base = T_UINT;
+                r.prec = P_ATOM;
+            }
+        }
+        if (glsl_wgsl && l.t.n != r.t.n) {                        /* and by as many as there are values */
+            if (l.t.n == 1 && !shift) spread_to(&l, r.t.n);
+            else spread_to(&r, l.t.n);
+        }
     } else {
         int cmp = strcmp(op, "==") == 0 || strcmp(op, "!=") == 0 ? 2 : op[0] == '<' || op[0] == '>';
         int arith = strlen(op) == 1 && strchr("+-*/%", op[0]) != NULL;
@@ -373,6 +559,15 @@ static Expr binary(const AstNode *n) {
             }
             t = ty(T_BOOL, 1);
             prec = cmp == 2 ? P_EQ : P_CMP;
+            if (glsl_wgsl && lt.n > 1) {                         /* V0.92: v == w compares each value in WGSL */
+                putf(&b, "%s(", op[0] == '=' ? "all" : "any");
+                put_side(&b, &l, P_EQ, 1);
+                putf(&b, " %s ", op);
+                put_side(&b, &r, P_EQ, 0);
+                put(&b, ")");
+                prec = P_ATOM;
+                goto done;
+            }
         } else {
             prec = op[0] == '+' || op[0] == '-' ? P_ADD : P_MUL;
             if (lt.base == T_MAT || rt.base == T_MAT) {
@@ -383,6 +578,16 @@ static Expr binary(const AstNode *n) {
                 else if (op[0] == '*' && lt.base == T_MAT && same(rt, ty(T_FLOAT, lt.n))) t = rt;
                 else if (op[0] == '*' && rt.base == T_MAT && same(lt, ty(T_FLOAT, rt.n))) t = lt;
                 else goto wrong;
+                /* V0.92: WGSL adds two matrices and multiplies by a number, nothing else */
+                if (glsl_wgsl && op[0] != '*' && !(op[0] != '/' && lt.base == T_MAT && rt.base == T_MAT)) {
+                    if (op[0] == '/' && lt.base == T_MAT && rt.base != T_MAT) {
+                        put_side(&b, &l, P_MUL, 1);
+                        put(&b, " * (1.0 / ");
+                        put_side(&b, &r, P_MUL, 0);
+                        put(&b, ")");
+                    } else prec = matrix_helper(&b, op, &l, &r);
+                    goto done;
+                }
             } else {
                 if (!is_number(lt) || !is_number(rt) || lt.base != rt.base) goto wrong;
                 if (lt.n != rt.n && lt.n != 1 && rt.n != 1) goto wrong;
@@ -390,6 +595,7 @@ static Expr binary(const AstNode *n) {
                 if (op[0] == '%' && is_floats(t)) {
                     /* the % of Clair keeps the sign of the left side ; mod() is the one of GLSL */
                     if (t.n != 1) { oops("'%%' takes two numbers: use mod() for vectors"); goto done; }
+                    if (glsl_wgsl) goto write;                   /* V0.92: the % of WGSL is that one */
                     uses_fmod = 1;
                     put(&b, "clair_fmod("); put(&b, l.s); put(&b, ", "); put(&b, r.s); put(&b, ")");
                     prec = P_ATOM;
@@ -398,9 +604,10 @@ static Expr binary(const AstNode *n) {
             }
         }
     }
-    put_expr(&b, &l, prec);
+write:
+    put_side(&b, &l, prec, 1);
     putf(&b, " %s ", op);
-    put_expr(&b, &r, prec + 1);
+    put_side(&b, &r, prec, 0);
     goto done;
 wrong:
     oops("incompatible types for '%s': %s and %s", n->text, type_text(lt), type_text(rt));
@@ -436,6 +643,10 @@ static Expr member(const AstNode *n) {
         return e;
     }
     put_expr(&b, &e, P_ATOM);
+    if (glsl_wgsl && strpbrk(n->text, "stpq")) {             /* V0.92: WGSL knows xyzw and rgba */
+        put(&b, ".");
+        for (const char *c = n->text; *c; c++) { char x[2] = { "xyzw"[strchr("stpq", *c) - "stpq"], 0 }; put(&b, x); }
+    } else
     putf(&b, ".%s", n->text);
     free(e.s);
     return made(&b, ty(e.t.base, len), P_ATOM);
@@ -452,11 +663,19 @@ static Expr element(const AstNode *base, const AstNode *at) {
         else oops("%s cannot be read with [ ]", type_text(e.t));
         if (!is_whole(i.t) || i.t.n != 1) oops("a place between [ ] is an int, not %s", type_text(i.t));
         int size = e.t.count ? e.t.count : e.t.n;
-        if (i.literal && atoi(i.s) >= size) oops("[%s] is out of %s", i.s, type_text(e.t));
+        if (i.literal && size > 0 && atoi(i.s) >= size) oops("[%s] is out of %s", i.s, type_text(e.t));
+        if (glsl_wgsl && e.t.count > 0 && padded(e.t)) {        /* V0.92: an element kept in 16 bytes */
+            Buf at = { 0 };
+            put_expr(&at, &e, P_ATOM);
+            putf(&at, "[%s]", i.s);
+            put_element_wgsl(&b, e.t, at.s);
+            free(at.s);
+        } else {
         put_expr(&b, &e, P_ATOM);
         put(&b, "[");
         put(&b, i.s);
         put(&b, "]");
+        }
     }
     free(e.s);
     free(i.s);
@@ -522,7 +741,7 @@ static int fits(const char *sig, Expr *a, size_t count, Type *out, int go) {
     if (go && wide && narrow)
         for (size_t i = 0; i < count; i++) if ((sig[i] == 'F' || sig[i] == 'I') && a[i].t.n == 1) {
             Buf b = { 0 };
-            putf(&b, "%s(", type_glsl(ty(a[i].t.base, gn)));
+            putf(&b, "%s(", type_out(ty(a[i].t.base, gn)));
             put(&b, a[i].s);
             put(&b, ")");
             free(a[i].s);
@@ -540,6 +759,8 @@ static void not_these(const char *name, const Expr *a, size_t count) {
     free(b.s);
 }
 
+static Expr texture_wgsl(const char *name, Expr *a, size_t count, Type t, int s);
+
 static Expr texture_call(const char *name, Expr *a, size_t count) {
     static const int DIM[] = { 0, 2, 3, 3, 3, 3, 2, 2 };
     if (count < 1 || a[0].t.base != T_SAMPLER) { not_these(name, a, count); return nothing(); }
@@ -547,6 +768,7 @@ static Expr texture_call(const char *name, Expr *a, size_t count) {
     Type t = s == S_SHADOW ? ty(T_FLOAT, 1) : ty(s == S_I2D ? T_INT : s == S_U2D ? T_UINT : T_FLOAT, 4);
     if (strcmp(name, "textureSize") == 0) {
         if (count != 2 || !same(a[1].t, ty(T_INT, 1))) not_these(name, a, count);
+        if (glsl_wgsl) return texture_wgsl(name, a, count, ty(T_INT, s == S_CUBE ? 2 : s == S_SHADOW ? 2 : dim), s);
         return join(name, a, count, ty(T_INT, s == S_CUBE ? 2 : s == S_SHADOW ? 2 : dim));
     }
     int fetch = strcmp(name, "texelFetch") == 0, lod = strcmp(name, "textureLod") == 0;
@@ -558,8 +780,124 @@ static Expr texture_call(const char *name, Expr *a, size_t count) {
             (count == 3 && !same(a[2].t, ty(T_FLOAT, 1)))) not_these(name, a, count);
         if (!lod && shader_kind == 'v')
             oops("texture() finds the sharpness by itself, in a @fragment function only: use textureLod() here");
+        /* V0.92: in WGSL, the functions a @vertex or a @compute calls are checked too */
+        if (!lod && glsl_wgsl && (shader_kind == 'c' || (!shader_kind && root_kind && root_kind != 'f')))
+            oops("texture() finds the sharpness by itself, in a @fragment function only: use textureLod() here");
     }
+    if (glsl_wgsl) return texture_wgsl(name, a, count, t, s);
     return join(name, a, count, t);
+}
+
+/*
+ * V0.92: the textures in WGSL: a sampler2D of Clair is a texture and its sampler (carte, carte_sampler) ;
+ * texture() is textureSample(), textureLod() textureSampleLevel(), texelFetch() textureLoad()...
+ */
+static Expr texture_wgsl(const char *name, Expr *a, size_t count, Type t, int s) {
+    Buf b = { 0 };
+    if (failed) return nothing();
+    const char *tex = a[0].s;
+    Expr c = count > 1 ? a[1] : a[0];
+    Buf at = { 0 };                                     /* the place, readable twice: (p).xy, (p).z */
+    put_expr(&at, &c, P_ATOM);
+    if (strcmp(name, "textureSize") == 0) {
+        if (s == S_ARRAY) putf(&b, "vec3i(vec3u(textureDimensions(%s, %s), textureNumLayers(%s)))", tex, a[1].s, tex);
+        else putf(&b, "%s(textureDimensions(%s, %s))", type_wgsl(t), tex, a[1].s);
+    } else if (strcmp(name, "texelFetch") == 0) {
+        if (s == S_SHADOW) oops("texelFetch() does not read a sampler2DShadow in WGSL: use texture()");
+        else if (s == S_ARRAY) putf(&b, "textureLoad(%s, %s.xy, %s.z, %s)", tex, at.s, at.s, a[2].s);
+        else putf(&b, "textureLoad(%s, %s, %s)", tex, a[1].s, a[2].s);
+    } else if (s == S_I2D || s == S_U2D) {                /* whole numbers are read one by one: the nearest */
+        const char *level = count == 3 && strcmp(name, "textureLod") == 0 ? a[2].s : "0";
+        putf(&b, "textureLoad(%s, vec2i(clamp(floor(%s * vec2f(textureDimensions(%s, i32(%s)))), vec2f(0.0), "
+                 "vec2f(textureDimensions(%s, i32(%s))) - 1.0)), i32(%s))", tex, at.s, tex, level, tex, level, level);
+    } else {
+        int lod = strcmp(name, "textureLod") == 0, bias = !lod && count == 3;
+        char place[600];
+        if (s == S_ARRAY) snprintf(place, sizeof(place), "%s.xy, i32(floor(%s.z + 0.5))", at.s, at.s);
+        else if (s == S_SHADOW) snprintf(place, sizeof(place), "%s.xy, %s.z", at.s, at.s);
+        else snprintf(place, sizeof(place), "%s", c.s);
+        if (s == S_SHADOW) putf(&b, "%s(%s, %s_sampler, %s)", lod ? "textureSampleCompareLevel" : "textureSampleCompare", tex, tex, place);
+        else if (lod) putf(&b, "textureSampleLevel(%s, %s_sampler, %s, %s)", tex, tex, place, a[2].s);
+        else if (bias) putf(&b, "textureSampleBias(%s, %s_sampler, %s, %s)", tex, tex, place, a[2].s);
+        else putf(&b, "textureSample(%s, %s_sampler, %s)", tex, tex, place);
+    }
+    free(at.s);
+    return made(&b, t, P_ATOM);
+}
+
+/* V0.92: the values of e one by one, as numbers of the base wanted: v.x, v.y ; m[0].x ... */
+static void put_numbers(Buf *b, const Expr *e, Base base, int *first) {
+    static const char *const LETTER[] = { "x", "y", "z", "w" };
+    Buf at = { 0 };
+    put_expr(&at, e, P_ATOM);
+    int cols = e->t.base == T_MAT ? e->t.n : 1, rows = e->t.n;
+    for (int c = 0; c < cols; c++)
+        for (int r = 0; r < rows; r++) {
+            put(b, *first ? "" : ", ");
+            *first = 0;
+            int convert = (e->t.base == T_MAT ? T_FLOAT : e->t.base) != base;
+            if (convert) putf(b, "%s(", type_wgsl(ty(base, 1)));
+            if (e->t.base == T_MAT) putf(b, "%s[%d].%s", at.s, c, LETTER[r]);
+            else if (rows == 1) put(b, e->s);
+            else putf(b, "%s.%s", at.s, LETTER[r]);
+            if (convert) put(b, ")");
+        }
+    free(at.s);
+}
+
+/* V0.92: vec3(1.0), mat3(m4), vec2(v4) in WGSL, which takes fewer forms than GLSL */
+static Expr construct_wgsl(Type t, Expr *a, size_t count) {
+    static const char *const FIRST[] = { "", "x", "xy", "xyz", "xyzw" };
+    Buf b = { 0 };
+    const char *name = type_wgsl(t);
+    Base base = t.base == T_MAT ? T_FLOAT : t.base;
+    if (t.base == T_MAT && count == 1) {
+        Type x = a[0].t;
+        char h[40];
+        Buf body = { 0 };
+        if (x.base == T_MAT) {                                    /* mat3(m4): the corner ; mat4(m3): with a 1 */
+            snprintf(h, sizeof(h), "clair_mat%d_de_mat%d", t.n, x.n);
+            for (int i = 0; i < t.n; i++) {
+                if (i) put(&body, ", ");
+                if (i < x.n && x.n >= t.n) putf(&body, "m[%d].%s", i, FIRST[t.n]);
+                else if (i < x.n) { putf(&body, "vec%df(m[%d]", t.n, i); for (int k = x.n; k < t.n; k++) put(&body, ", 0.0"); put(&body, ")"); }
+                else { putf(&body, "vec%df(", t.n); for (int k = 0; k < t.n; k++) putf(&body, "%s%s", k ? ", " : "", k == i ? "1.0" : "0.0"); put(&body, ")"); }
+            }
+            helper(h, "fn %s(m: %s) -> %s {\n    return %s(%s);\n}\n\n", h, type_wgsl(x), name, name, body.s);
+        } else {                                                  /* mat3(s): s on the diagonal */
+            snprintf(h, sizeof(h), "clair_mat%d_diagonale", t.n);
+            for (int i = 0; i < t.n * t.n; i++) putf(&body, "%s%s", i ? ", " : "", i % (t.n + 1) == 0 ? "s" : "0.0");
+            helper(h, "fn %s(s: f32) -> %s {\n    return %s(%s);\n}\n\n", h, name, name, body.s);
+        }
+        free(body.s);
+        if (x.base == T_MAT || x.base == T_FLOAT) putf(&b, "%s(%s)", h, a[0].s);
+        else putf(&b, "%s(f32(%s))", h, a[0].s);
+        return made(&b, t, P_ATOM);
+    }
+    if (count == 1 && a[0].t.base != T_MAT && a[0].t.n > t.n) {   /* vec2(v4) is v4.xy, float(v) v.x */
+        Buf part = { 0 };
+        put_expr(&part, &a[0], P_ATOM);
+        putf(&part, ".%s", FIRST[t.n]);
+        if (a[0].t.base == t.base) { Expr e = made(&part, t, P_ATOM); return e; }
+        putf(&b, "%s(%s)", name, part.s);
+        free(part.s);
+        return made(&b, t, P_ATOM);
+    }
+    /* columns, or numbers, all of the base wanted: anything else is taken apart */
+    int plain = t.base != T_MAT || count == (size_t)t.n || count == (size_t)(t.n * t.n);
+    for (size_t i = 0; i < count; i++) {
+        if (a[i].t.base == T_MAT) plain = 0;
+        if (t.base == T_MAT && a[i].t.n != (count == (size_t)t.n ? t.n : 1)) plain = 0;
+    }
+    putf(&b, "%s(", name);
+    int first = 1;
+    for (size_t i = 0; i < count; i++) {
+        if (plain && (a[i].t.base == base || (count == 1 && a[i].t.n == t.n))) { put(&b, first ? "" : ", "); put(&b, a[i].s); first = 0; }
+        else if (plain && a[i].t.n > 1) { putf(&b, "%s%s(%s)", first ? "" : ", ", type_wgsl(ty(base, a[i].t.n)), a[i].s); first = 0; }
+        else put_numbers(&b, &a[i], base, &first);
+    }
+    put(&b, ")");
+    return made(&b, t, P_ATOM);
 }
 
 /* vec3(1.0), vec4(color, 1.0), mat3(a, b, c), float(n) */
@@ -583,6 +921,7 @@ static Expr construct(const char *name, Type t, Expr *a, size_t count) {
         return nothing();
     }
     if (count == 1 && same(a[0].t, t)) { Expr e = a[0]; a[0].s = NULL; return e; }
+    if (glsl_wgsl) return construct_wgsl(t, a, count);
     return join(glsl, a, count, t);
 }
 
@@ -595,6 +934,30 @@ static int names_it(const AstNode *n, const char *name) {
     }
     for (size_t i = 0; i < n->child_count; i++) if (n->children[i] && names_it(n->children[i], name)) return 1;
     return 0;
+}
+
+/* V0.92: a call in WGSL: &c for an out[...], carte, carte_sampler for a texture ; the arrays the function reads
+   in the uniforms themselves are not given (V0.90) */
+static Expr call_wgsl(const char *name, const AstNode *fn, Type result, Expr *a, size_t count, char now[][104]) {
+    Buf b = { 0 };
+    int first = 1;
+    putf(&b, "%s(", name);
+    for (size_t i = 0; i < count; i++) {
+        if (i < 32 && now[i][0]) continue;
+        Way way;
+        Type t;
+        read_param(fn->children[i]->type_name, &way, &t);
+        if (!first) put(&b, ", ");
+        first = 0;
+        if (way == WAY_OUT) {
+            const char *s = a[i].s;
+            if (strncmp(s, "(*", 2) == 0 && s[strlen(s) - 1] == ')') put_n(&b, s + 2, strlen(s) - 3);   /* already a place */
+            else { put(&b, "&"); put(&b, s); }
+        } else put(&b, a[i].s);
+        if (t.base == T_SAMPLER && t.n != S_I2D && t.n != S_U2D) putf(&b, ", %s_sampler", a[i].s);
+    }
+    put(&b, ")");
+    return made(&b, result, P_ATOM);
 }
 
 static Expr user_call(Fun *f, const AstNode *n, Expr *a, size_t count) {
@@ -647,7 +1010,7 @@ static Expr user_call(Fun *f, const AstNode *n, Expr *a, size_t count) {
     size_t others = 0;
     for (size_t i = 0; i < copy_count; i++) {
         if (copies_of[i].f != f) continue;
-        if (strcmp(copies_of[i].key, key) == 0) return join(copies_of[i].glsl, left, kept, f->result);
+        if (strcmp(copies_of[i].key, key) == 0) return glsl_wgsl ? call_wgsl(copies_of[i].glsl, fn, f->result, a, count, now) : join(copies_of[i].glsl, left, kept, f->result);
         others++;
     }
     if (copy_count == sizeof(copies_of) / sizeof(copies_of[0])) { oops("too many functions"); return nothing(); }
@@ -665,7 +1028,93 @@ static Expr user_call(Fun *f, const AstNode *n, Expr *a, size_t count) {
     f->state = 0;
     memcpy(alias, now, sizeof(alias));
     if (!write_function(f, name)) return nothing();
+    if (glsl_wgsl) return call_wgsl(name, fn, f->result, a, count, now);
     return join(name, left, kept, f->result);
+}
+
+/* V0.92: the inverse of a matrix, which WGSL does not have */
+static void inverse_helper(int n) {
+    if (n == 2)
+        helper("clair_inverse2", "fn clair_inverse2(m: mat2x2f) -> mat2x2f {\n"
+               "    return mat2x2f(m[1][1], -m[0][1], -m[1][0], m[0][0]) * (1.0 / determinant(m));\n}\n\n");
+    else if (n == 3)
+        helper("clair_inverse3", "fn clair_inverse3(m: mat3x3f) -> mat3x3f {\n"
+               "    let a = cross(m[1], m[2]);\n    let b = cross(m[2], m[0]);\n    let c = cross(m[0], m[1]);\n"
+               "    return transpose(mat3x3f(a, b, c)) * (1.0 / dot(m[0], a));\n}\n\n");
+    else
+        helper("clair_inverse4", "fn clair_inverse4(m: mat4x4f) -> mat4x4f {\n"
+               "    let a00 = m[0][0]; let a01 = m[0][1]; let a02 = m[0][2]; let a03 = m[0][3];\n"
+               "    let a10 = m[1][0]; let a11 = m[1][1]; let a12 = m[1][2]; let a13 = m[1][3];\n"
+               "    let a20 = m[2][0]; let a21 = m[2][1]; let a22 = m[2][2]; let a23 = m[2][3];\n"
+               "    let a30 = m[3][0]; let a31 = m[3][1]; let a32 = m[3][2]; let a33 = m[3][3];\n"
+               "    let b00 = a00 * a11 - a01 * a10; let b01 = a00 * a12 - a02 * a10; let b02 = a00 * a13 - a03 * a10;\n"
+               "    let b03 = a01 * a12 - a02 * a11; let b04 = a01 * a13 - a03 * a11; let b05 = a02 * a13 - a03 * a12;\n"
+               "    let b06 = a20 * a31 - a21 * a30; let b07 = a20 * a32 - a22 * a30; let b08 = a20 * a33 - a23 * a30;\n"
+               "    let b09 = a21 * a32 - a22 * a31; let b10 = a21 * a33 - a23 * a31; let b11 = a22 * a33 - a23 * a32;\n"
+               "    let d = 1.0 / (b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06);\n"
+               "    return mat4x4f(\n"
+               "        a11 * b11 - a12 * b10 + a13 * b09, a02 * b10 - a01 * b11 - a03 * b09, a31 * b05 - a32 * b04 + a33 * b03, a22 * b04 - a21 * b05 - a23 * b03,\n"
+               "        a12 * b08 - a10 * b11 - a13 * b07, a00 * b11 - a02 * b08 + a03 * b07, a32 * b02 - a30 * b05 - a33 * b01, a20 * b05 - a22 * b02 + a23 * b01,\n"
+               "        a10 * b10 - a11 * b08 + a13 * b06, a01 * b08 - a00 * b10 - a03 * b06, a30 * b04 - a31 * b02 + a33 * b00, a21 * b02 - a20 * b04 - a23 * b00,\n"
+               "        a11 * b07 - a10 * b09 - a12 * b06, a00 * b09 - a01 * b07 + a02 * b06, a31 * b01 - a30 * b03 - a32 * b00, a20 * b03 - a21 * b01 + a22 * b00) * d;\n}\n\n");
+}
+
+/* V0.92: a function of GLSL, written in WGSL: atan(y, x) is atan2, mix(a, b, bvec) select, mod() a small function */
+static Expr builtin_wgsl(const char *name, const char *sig, Expr *a, size_t count, Type t) {
+    static const struct { const char *glsl, *wgsl; } NAMES[] = {
+        { "inversesqrt", "inverseSqrt" }, { "faceforward", "faceForward" }, { "dFdx", "dpdx" }, { "dFdy", "dpdy" },
+        { "atan2", "atan2" },
+    };
+    static const struct { const char *glsl, *op; } COMPARE[] = {
+        { "lessThan", "<" }, { "lessThanEqual", "<=" }, { "greaterThan", ">" }, { "greaterThanEqual", ">=" },
+        { "equal", "==" }, { "notEqual", "!=" },
+    };
+    Buf b = { 0 };
+    if ((strcmp(name, "dFdx") == 0 || strcmp(name, "dFdy") == 0 || strcmp(name, "fwidth") == 0) &&
+        (shader_kind ? shader_kind : root_kind) != 'f') {
+        oops("%s() compares a point with its neighbours, in a @fragment function only", name);
+        return nothing();
+    }
+    for (size_t i = 0; i < sizeof(COMPARE) / sizeof(COMPARE[0]); i++)
+        if (strcmp(name, COMPARE[i].glsl) == 0) {                 /* lessThan(a, b) is a < b, a vector of bool */
+            put_side(&b, &a[0], P_CMP, 1);
+            putf(&b, " %s ", COMPARE[i].op);
+            put_side(&b, &a[1], P_CMP, 0);
+            return made(&b, t, P_CMP);
+        }
+    if (strcmp(sig, "ggb>g") == 0) {                              /* mix(a, b, bvec): b where it is true */
+        putf(&b, "select(%s, %s, %s)", a[0].s, a[1].s, a[2].s);
+        return made(&b, t, P_ATOM);
+    }
+    /* min(v, 0.0), step(0.5, v), clamp(v, 0.0, 1.0): WGSL wants vectors everywhere, mix(a, b, 0.5) excepted */
+    int gn = t.base == T_MAT || t.base == T_BOOL ? 1 : t.n;
+    for (size_t i = 0; i < count && gn > 1 && sig[i] != '>'; i++)
+        if (strchr("FI", sig[i]) && !(strcmp(name, "mix") == 0 && i == 2)) spread_to(&a[i], gn);
+    if (strcmp(name, "atan") == 0 && count == 2) name = "atan2";
+    if (strcmp(name, "inverse") == 0) {
+        inverse_helper(t.n);
+        putf(&b, "clair_inverse%d(%s)", t.n, a[0].s);
+        return made(&b, t, P_ATOM);
+    }
+    if (strcmp(name, "mod") == 0) {                               /* x - y * floor(x / y), the mod of GLSL */
+        char h[40];
+        const char *type = type_wgsl(t);
+        snprintf(h, sizeof(h), "clair_mod_%s", type);
+        helper(h, "fn %s(x: %s, y: %s) -> %s {\n    return x - y * floor(x / y);\n}\n\n", h, type, type, type);
+        putf(&b, "%s(%s, %s)", h, a[0].s, a[1].s);
+        return made(&b, t, P_ATOM);
+    }
+    if (a[0].t.n == 1 && (strcmp(name, "dot") == 0 || strcmp(name, "normalize") == 0)) {   /* of numbers */
+        if (name[0] == 'd') { put_side(&b, &a[0], P_MUL, 1); put(&b, " * "); put_side(&b, &a[1], P_MUL, 0); return made(&b, t, P_MUL); }
+        putf(&b, "sign(%s)", a[0].s);
+        return made(&b, t, P_ATOM);
+    }
+    if (a[0].t.n == 1 && (strcmp(name, "reflect") == 0 || strcmp(name, "refract") == 0 || strcmp(name, "faceforward") == 0)) {
+        oops("%s() takes vectors in WGSL, not numbers", name);
+        return nothing();
+    }
+    for (size_t i = 0; i < sizeof(NAMES) / sizeof(NAMES[0]); i++) if (strcmp(name, NAMES[i].glsl) == 0) { name = NAMES[i].wgsl; break; }
+    return join(name, a, count, t);
 }
 
 static Expr call(const AstNode *n) {
@@ -681,6 +1130,12 @@ static Expr call(const AstNode *n) {
             if (b.t.base == T_UINT) to(&a, T_UINT);
             if (!same(c.t, ty(T_BOOL, 1))) oops("the condition of 'if' must be bool, got %s", type_text(c.t));
             else if (!same(a.t, b.t) || a.t.count) oops("both sides of 'if ... else' must be alike: %s and %s", type_text(a.t), type_text(b.t));
+            if (glsl_wgsl) {                                 /* V0.92: select(otherwise, then, condition) */
+                putf(&out, "select(%s, %s, %s)", b.s, a.s, c.s);
+                Type t = a.t;
+                free(c.s); free(a.s); free(b.s);
+                return made(&out, t, P_ATOM);
+            }
             put_expr(&out, &c, P_OR);
             put(&out, " ? ");
             put_expr(&out, &a, P_OR);
@@ -705,6 +1160,12 @@ static Expr call(const AstNode *n) {
         else if (strncmp(name, "texture", 7) == 0 || strcmp(name, "texelFetch") == 0) {
             if (is_builtin(name)) e = texture_call(name, a, count);
             else { oops("unknown function '%s'", name); e = nothing(); }
+        } else if (strcmp(name, "len") == 0 && count == 1 && a[0].t.count) {     /* V0.92: len(lampes), len(xs) */
+            Buf b = { 0 };
+            if (a[0].t.count > 0) putf(&b, "%d", a[0].t.count);
+            else if (glsl_wgsl) putf(&b, "i32(arrayLength(&%s))", a[0].s);
+            e = made(&b, ty(T_INT, 1), P_ATOM);
+            e.literal = a[0].t.count > 0;
         } else if (strcmp(name, "log10") == 0 && count == 1 && fits("g>g", a, 1, &t, 1)) {
             Buf b = { 0 };
             put(&b, "log("); put(&b, a[0].s); put(&b, ") * 0.4342944819");
@@ -718,6 +1179,8 @@ static Expr call(const AstNode *n) {
                 fits(BUILTINS[i].sig, a, count, &t, 1);
                 /* min(0.0, v), max(1, v): GLSL wants the vector first, and the result is the same */
                 if ((strcmp(name, "min") == 0 || strcmp(name, "max") == 0) && a[0].t.n < a[1].t.n) { Expr x = a[0]; a[0] = a[1]; a[1] = x; }
+                if (glsl_wgsl) e = builtin_wgsl(name, BUILTINS[i].sig, a, count, t);
+                else
                 e = join(BUILTINS[i].glsl ? BUILTINS[i].glsl : name, a, count, t);
                 done = 1;
             }
@@ -823,7 +1286,8 @@ static void put_assign(Buf *b, int depth, const char *target, Type t, const AstN
     if (value->kind == AST_BINARY && strlen(value->text) == 1 && strchr("+-*/", value->text[0])) {
         Expr left = expression(value->children[0]), right = expression(value->children[1]);
         Type rt = right.t;
-        int simple = !failed && strcmp(left.s, target) == 0 && !(value->text[0] == '*' && (rt.base == T_MAT || t.base == T_MAT));
+        int simple = !failed && strcmp(left.s, target) == 0 && !(value->text[0] == '*' && (rt.base == T_MAT || t.base == T_MAT)) &&
+                     !(glsl_wgsl && t.base == T_MAT);         /* V0.92: m = m / 2.0 is written out in WGSL */
         if (simple) {
             if (t.base == T_FLOAT || t.base == T_MAT) to(&right, T_FLOAT);
             if (t.base == T_UINT) to(&right, T_UINT);
@@ -864,6 +1328,8 @@ static void write_return(Buf *b, const AstNode *n, int depth, int last) {
     Type t = in_fun->result;
     if (!n->child_count) {
         if (t.base != T_VOID) oops("return expects %s, got nothing", type_text(t));
+        if (glsl_wgsl && shader_kind && has_output_struct) { indent(b, depth); put(b, "return sortie;\n"); }   /* V0.92 */
+        else
         if (!last) { indent(b, depth); put(b, "return;\n"); }
         return;
     }
@@ -875,6 +1341,14 @@ static void write_return(Buf *b, const AstNode *n, int depth, int last) {
         if (!same(e.t, t)) oops("return expects %s, got %s", type_text(t), type_text(e.t));
     }
     indent(b, depth);
+    if (glsl_wgsl && shader_kind) {                    /* V0.92: return clair_webgpu(p), or sortie.couleur = c */
+        const char *wrap = shader_kind == 'v' ? "clair_webgpu(" : "";
+        if (has_output_struct) {
+            putf(b, "%s = %s%s%s;\n", result_name, wrap, e.s, wrap[0] ? ")" : "");
+            indent(b, depth);
+            put(b, "return sortie;\n");
+        } else putf(b, "return %s%s%s;\n", wrap, e.s, wrap[0] ? ")" : "");
+    } else
     if (shader_kind) {
         putf(b, "%s = ", result_name);
         put(b, e.s);
@@ -918,7 +1392,7 @@ static void write_for(Buf *b, const AstNode *n, int depth) {
     if (!failed && must_keep(until, body)) {
         snprintf(end, sizeof(end), "fin_%d", ++counter);
         indent(b, depth);
-        putf(b, "int %s = ", end);
+        putf(b, glsl_wgsl ? "let %s = " : "int %s = ", end);
         put(b, z.s);
         put(b, ";\n");
     }
@@ -929,14 +1403,16 @@ static void write_for(Buf *b, const AstNode *n, int depth) {
         if (copy) snprintf(turn, sizeof(turn), "tour_%d", ++counter);
         else snprintf(turn, sizeof(turn), "%s", own);
         indent(b, depth);
-        putf(b, "for (int %s = ", turn);
+        putf(b, glsl_wgsl ? "for (var %s = " : "for (int %s = ", turn);
+        if (glsl_wgsl && !from) put(b, "0");
+        else
         put(b, from ? a.s : "0");
         putf(b, "; %s %s ", turn, by > 0 ? "<" : ">");
-        if (end[0]) put(b, end); else put_expr(b, &z, P_SHIFT);
+        if (end[0]) put(b, end); else if (glsl_wgsl) put_side(b, &z, P_CMP, 0); else put_expr(b, &z, P_SHIFT);
         if (by == 1) putf(b, "; %s++) {\n", turn);
         else if (by == -1) putf(b, "; %s--) {\n", turn);
         else putf(b, "; %s %s= %ld) {\n", turn, by > 0 ? "+" : "-", by > 0 ? by : -by);
-        if (copy) { indent(b, depth + 1); putf(b, "int %s = %s;\n", own, turn); }
+        if (copy) { indent(b, depth + 1); putf(b, glsl_wgsl ? "var %s = %s;\n" : "int %s = %s;\n", own, turn); }
         block(b, body, depth + 1);
         indent(b, depth);
         put(b, "}\n");
@@ -954,6 +1430,21 @@ static void write_each(Buf *b, const AstNode *n, int depth) {
     size_t scope = var_count;
     int k = ++counter;
     Var *v = add_var(n->text, ty(e.t.base, e.t.n), WAY_IN, 0);
+    if (v && glsl_wgsl) {                                        /* V0.92 */
+        indent(b, depth);
+        if (e.t.count < 0) putf(b, "for (var tour_%d = 0u; tour_%d < arrayLength(&%s); tour_%d++) {\n", k, k, e.s, k);
+        else putf(b, "for (var tour_%d = 0; tour_%d < %d; tour_%d++) {\n", k, k, e.t.count, k);
+        indent(b, depth + 1);
+        putf(b, "%s %s = ", assigned(n->children[1], n->text) ? "var" : "let", v->glsl);
+        Buf at = { 0 };
+        putf(&at, "%s[tour_%d]", e.s, k);
+        if (e.t.count > 0) put_element_wgsl(b, e.t, at.s); else put(b, at.s);
+        free(at.s);
+        put(b, ";\n");
+        block(b, n->children[1], depth + 1);
+        indent(b, depth);
+        put(b, "}\n");
+    } else
     if (v) {
         indent(b, depth);
         putf(b, "for (int tour_%d = 0; tour_%d < %d; tour_%d++) {\n", k, k, e.t.count, k);
@@ -1009,6 +1500,10 @@ static void statement(Buf *b, const AstNode *n, int depth, int last) {
             if (!failed && find_fun(n->text) && !glsl_is_shader(find_fun(n->text)->fn)) oops("'%s' is already a function", n->text);
             if (!failed && add_var(n->text, t, WAY_IN, 0)) {
                 indent(b, depth);
+                if (glsl_wgsl) {                        /* V0.92: let when it never changes, var otherwise */
+                    const AstNode *body = in_fun->fn->children[in_fun->fn->child_count - 1];
+                    putf(b, "%s %s = ", assigned(body, n->text) ? "var" : "let", vars[var_count - 1].glsl);
+                } else
                 putf(b, "%s %s = ", type_decl(t), vars[var_count - 1].glsl);
                 put(b, e.s);
                 put(b, ";\n");
@@ -1022,7 +1517,7 @@ static void statement(Buf *b, const AstNode *n, int depth, int last) {
             Type t = NOTHING;
             if (v) t = v->type;
             else for (size_t i = 0; i < sizeof(GL) / sizeof(GL[0]); i++) if (strcmp(GL[i].name, n->text) == 0) t = ty(GL[i].base, GL[i].n);
-            put_assign(b, depth, v ? v->glsl : n->text, t, n->children[0]);
+            put_assign(b, depth, v ? v->glsl : glsl_wgsl ? gl_wgsl(n->text) : n->text, t, n->children[0]);
             return;
         }
         case AST_MEMBER_ASSIGN: {                        /* v.xy = value */
@@ -1033,6 +1528,27 @@ static void statement(Buf *b, const AstNode *n, int depth, int last) {
             Expr e = expression(&place);
             for (size_t i = 0; !failed && n->text[i]; i++)
                 if (strchr(n->text + i + 1, n->text[i])) oops(".%s cannot be changed: a letter is there twice", n->text);
+            if (!failed && glsl_wgsl && strlen(n->text) > 1) {
+                /* V0.92: WGSL changes one value of a vector at a time: let part_1 = c.xy * 0.5; c.x = part_1.x; ... */
+                Expr whole = expression(n->children[1]);
+                fit(&whole, e.t, "assign", e.s);
+                Expr base = expression(n->children[0]);
+                int k = ++counter;
+                if (!failed) {
+                    indent(b, depth);
+                    putf(b, "let part_%d = %s;\n", k, whole.s);
+                    Buf at = { 0 };
+                    put_expr(&at, &base, P_ATOM);
+                    for (size_t i = 0; n->text[i]; i++) {
+                        const char *set = strchr("xyzw", n->text[i]) ? "xyzw" : strchr("rgba", n->text[i]) ? "rgba" : "stpq";
+                        indent(b, depth);
+                        putf(b, "%s.%c = part_%d.%c;\n", at.s, "xyzw"[strchr(set, n->text[i]) - set], k, "xyzw"[i]);
+                    }
+                    free(at.s);
+                }
+                free(whole.s);
+                free(base.s);
+            } else
             if (!failed) put_assign(b, depth, e.s, e.t, n->children[1]);
             free(e.s);
             return;
@@ -1089,6 +1605,8 @@ static void statement(Buf *b, const AstNode *n, int depth, int last) {
             }
             Expr e = expression(c);
             indent(b, depth);
+            /* V0.92: WGSL keeps what a function of the GPU gives back: _ = it */
+            if (glsl_wgsl && !failed && !(c->kind == AST_CALL && c->text && find_fun(c->text))) put(b, "_ = ");
             put(b, e.s);
             put(b, ";\n");
             free(e.s);
@@ -1160,16 +1678,32 @@ static int write_function(Fun *f, const char *name) {
         long rows = 0, columns = 0;
         table_size(fn, &rows, &columns);
         long n = rows * (columns ? columns : 1);
-        const char *type = type_decl(f->result);
         char *values = table_values_glsl(fn);
         if (n > 4096) oops("the table '%s' has %ld values: give more than 4096 in a texture", fn->text, n);
+        if (glsl_wgsl) {                                           /* V0.92: const POIDS_ = array<f32, 3>(...) */
+            putf(&b, "const %s_ = array<%s, %ld>(", name, type_wgsl(f->result), n);
+            for (const char *c = values ? values : ""; *c; c++) {
+                put_n(&b, c, 1);
+                if (strncmp(c, "vec", 3) == 0 && c[3] >= '2' && c[3] <= '4' && c[4] == '(' && (c == values || !isalnum((unsigned char)c[-1]))) {
+                    put_n(&b, c + 1, 3);
+                    put(&b, "f");
+                    c += 3;
+                }
+            }
+            put(&b, ");\n");
+        } else {
+        const char *type = type_decl(f->result);
         putf(&b, "const %s %s_[%ld] = %s[%ld](", type, name, n, type_glsl(f->result), n);
         put(&b, values ? values : "");
         put(&b, ");\n");
+        }
         free(values);
     }
+    if (glsl_wgsl) putf(&b, "fn %s(", name);
+    else
     putf(&b, "%s %s(", type_decl(f->result), name);
     size_t params = fn->child_count - 1;
+    Buf copies = { 0 };
     for (size_t i = 0; i < params && !failed; i++) {
         const AstNode *p = fn->children[i];
         Way way;
@@ -1177,15 +1711,42 @@ static int write_function(Fun *f, const char *name) {
         if (!p->type_name || !read_param(p->type_name, &way, &t)) { oops("'%s' is not a type of a shader", p->type_name ? p->type_name : ""); break; }
         if (p->child_count) { oops("default values of parameters do not exist in a shader"); break; }
         if (way == WAY_UNIFORM) { oops("uniform[...] is for @vertex and @fragment: here, %s: %s is enough", p->text, type_text(t)); break; }
+        if (way == WAY_BUFFER) { oops("'%s': a buffer[...] is read and written by its @compute function: give %s() its values", p->text, fn->text); break; }
         Var *v = add_var(p->text, t, t.base == T_SAMPLER ? WAY_UNIFORM : way, 1);
         if (!v) break;
         if (t.count) v->way = WAY_UNIFORM;                         /* an array is read, never copied back */
         if (i < 32 && given[i][0]) { strcpy(v->glsl, given[i]); v->global = 1; continue; }     /* the uniform itself */
         if (written++) put(&b, ", ");
+        if (glsl_wgsl) {                                           /* V0.92: p: vec3f, w: ptr<function, vec3f> */
+            char array[64];
+            if (t.base == T_SAMPLER) {
+                putf(&b, "%s: %s", v->glsl, type_wgsl(t));
+                if (t.n != S_I2D && t.n != S_U2D) putf(&b, ", %s_sampler: %s", v->glsl, t.n == S_SHADOW ? "sampler_comparison" : "sampler");
+            } else if (t.count) {
+                array_wgsl(t, array, sizeof(array));
+                putf(&b, "%s: %s", v->glsl, array);
+            } else if (way == WAY_OUT) {
+                putf(&b, "%s: ptr<function, %s>", v->glsl, type_wgsl(t));
+                char deref[104];
+                snprintf(deref, sizeof(deref), "(*%.100s)", v->glsl);
+                strcpy(v->glsl, deref);
+            } else {
+                putf(&b, "%s: %s", v->glsl, type_wgsl(t));
+                if (assigned(fn->children[params], p->text)) {     /* a parameter of WGSL does not change: a copy does */
+                    putf(&copies, "    var %s_ici = %s;\n", v->glsl, v->glsl);
+                    strncat(v->glsl, "_ici", sizeof(v->glsl) - strlen(v->glsl) - 1);
+                }
+            }
+            continue;
+        }
         putf(&b, "%s%s %s", way == WAY_OUT ? "out " : "", type_decl(t), v->glsl);
         if (t.count) putf(&b, "[%d]", t.count);
     }
+    if (glsl_wgsl && f->result.base != T_VOID) putf(&b, ") -> %s {\n", type_wgsl(f->result));
+    else
     put(&b, ") {\n");
+    if (copies.s) put(&b, copies.s);
+    free(copies.s);
     if (!failed && table_is(fn)) {
         long rows = 0, columns = 0;
         table_size(fn, &rows, &columns);
@@ -1219,6 +1780,7 @@ int glsl_is_shader(const AstNode *fn) {
         if (d->kind != AST_CALL || !d->text) continue;
         if (strcmp(d->text, "vertex") == 0) return 'v';
         if (strcmp(d->text, "fragment") == 0) return 'f';
+        if (strcmp(d->text, "compute") == 0) return 'c';           /* V0.92 */
     }
     return 0;
 }
@@ -1311,6 +1873,277 @@ static char *write_shader(Fun *f, int kind) {
     return head.s;
 }
 
+/* ---------- V0.92: a shader in WGSL ---------- */
+
+static Buf *places;                       /* what the page needs to know, for the .js: groups, bindings, offsets */
+
+/* the place of a uniform in its buffer: WGSL puts each value at a multiple of its alignment */
+static void uniform_size(Type t, int *align, int *size) {
+    int mat = t.n == 2 ? 16 : t.n == 3 ? 48 : 64;
+    if (t.count > 0) { *align = 16; *size = (t.base == T_MAT ? mat : 16) * t.count; return; }
+    if (t.base == T_MAT) { *align = t.n == 2 ? 8 : 16; *size = mat; return; }
+    *align = t.n == 1 ? 4 : t.n == 2 ? 8 : 16;
+    *size = 4 * t.n;
+}
+
+/* is this word in the text, alone (not part of a longer name)? */
+static int uses_word(const char *text, const char *word) {
+    size_t n = strlen(word);
+    for (const char *p = text ? strstr(text, word) : NULL; p; p = strstr(p + 1, word)) {
+        int before = p > text && (isalnum((unsigned char)p[-1]) || p[-1] == '_');
+        int after = isalnum((unsigned char)p[n]) || p[n] == '_';
+        if (!before && !after) return 1;
+    }
+    return 0;
+}
+
+static char *write_shader_wgsl(Fun *f, int kind) {
+    static const struct { const char *name, *type, *builtin, *param, *value; int kind; } BUILT[] = {
+        { "gl_FragCoord", "vec4f", "position", "clair_position: vec4f", "clair_position", 'f' },
+        { "gl_FrontFacing", "bool", "front_facing", "clair_front_facing: bool", "clair_front_facing", 'f' },
+        { "gl_VertexID", "i32", "vertex_index", "clair_vertex_index: u32", "i32(clair_vertex_index)", 'v' },
+        { "gl_InstanceID", "i32", "instance_index", "clair_instance_index: u32", "i32(clair_instance_index)", 'v' },
+        { "gl_GlobalInvocationID", "vec3u", "global_invocation_id", "clair_global_id: vec3u", "clair_global_id", 'c' },
+        { "gl_LocalInvocationID", "vec3u", "local_invocation_id", "clair_local_id: vec3u", "clair_local_id", 'c' },
+        { "gl_WorkGroupID", "vec3u", "workgroup_id", "clair_group_id: vec3u", "clair_group_id", 'c' },
+        { "gl_NumWorkGroups", "vec3u", "num_workgroups", "clair_groups: vec3u", "clair_groups", 'c' },
+        { "gl_LocalInvocationIndex", "u32", "local_invocation_index", "clair_local_index: u32", "clair_local_index", 'c' },
+    };
+    const AstNode *fn = f->fn;
+    size_t params = fn->child_count - 1;
+    const AstNode *code = fn->children[params];
+    Buf head = { 0 }, funcs = { 0 }, body = { 0 }, copies = { 0 }, help = { 0 }, fields = { 0 }, binds = { 0 }, outs = { 0 };
+    Buf ins = { 0 }, js_in = { 0 }, js_out = { 0 }, js_uni = { 0 }, js_tex = { 0 }, js_buf = { 0 };
+    /* the textures, samplers and buffers: declared once the shader is written, when it uses them (layout: "auto"
+       of WebGPU leaves out the others, and the page could not give them) */
+    struct { char decl[320], word[112], js[200]; int texture; } res[96];
+    int nres = 0;
+    for (size_t i = 0; i < fun_count; i++) funs[i].state = 0;
+    copy_count = 0;
+    memset(alias, 0, sizeof(alias));
+    functions = &funcs;
+    helpers = &help;
+    helper_count = 0;
+    var_count = 0;
+    uses_fmod = counter = 0;
+    in_fun = f;
+    shader_kind = root_kind = kind;
+    now_line = fn->line;
+    now_file = fn->file;
+    int group = kind == 'f' ? 1 : 0, gives = f->result.base != T_VOID, many = 0, has_uni = 0;
+    for (size_t i = 0; i < params; i++) {
+        Way way;
+        Type t;
+        const AstNode *p = fn->children[i];
+        if (!p->type_name || !read_param(p->type_name, &way, &t)) { oops("'%s' is not a type of a shader", p->type_name ? p->type_name : ""); break; }
+        many += way == WAY_OUT;
+        has_uni |= way == WAY_UNIFORM && t.base != T_SAMPLER;
+    }
+    if (kind == 'v') {
+        if (!failed && !same(f->result, ty(T_FLOAT, 4))) oops("a @vertex function gives back a vec4, the place of the point: -> vec4");
+        has_output_struct = many || assigned(code, "gl_Position");
+        snprintf(result_name, sizeof(result_name), "sortie.position");
+    } else if (kind == 'f') {
+        if (!failed && !gives && !many) oops("a @fragment function gives back its color: -> vec4");
+        if (!failed && gives && !is_number(f->result)) oops("a @fragment function gives back vec4, vec3, vec2 or float, not %s", type_text(f->result));
+        has_output_struct = many || assigned(code, "gl_FragDepth");
+        snprintf(result_name, sizeof(result_name), "couleur");
+        while (gives) {                                              /* a name the function does not use */
+            size_t i = 0;
+            while (i < params && strcmp(fn->children[i]->text, result_name) != 0) i++;
+            if (i == params && !find_fun(result_name)) break;
+            strcat(result_name, "_");
+            if (strlen(result_name) > 90) break;
+        }
+    } else {
+        if (!failed && gives) oops("a @compute function gives back nothing: it writes its results in a buffer[...]");
+        has_output_struct = 0;
+    }
+    int binding = has_uni, place = 0, vin = 0, offset = 0, align_all = 4;
+    if (kind == 'v' && has_output_struct) put(&outs, "    @builtin(position) position: vec4f,\n");
+    if (kind == 'f' && gives) {
+        putf(&js_out, "%s%s: [0, \"%s\"]", js_out.s ? ", " : "", result_name, type_text(f->result));
+        if (has_output_struct) putf(&outs, "    @location(0) %s: %s,\n", result_name, type_wgsl(f->result));
+        char field[104];
+        snprintf(field, sizeof(field), "sortie.%s", result_name);
+        snprintf(result_name, sizeof(result_name), "%s", field);
+        place = 1;
+    }
+    if (kind == 'f' && assigned(code, "gl_FragDepth")) put(&outs, "    @builtin(frag_depth) profondeur: f32,\n");
+    for (size_t i = 0; i < params && !failed; i++) {
+        const AstNode *p = fn->children[i];
+        Way way;
+        Type t;
+        read_param(p->type_name, &way, &t);
+        if (p->child_count) { oops("default values of parameters do not exist in a shader"); break; }
+        if (t.base == T_SAMPLER && way == WAY_OUT) { oops("a sampler is read, not written"); break; }
+        if (t.base == T_SAMPLER && way == WAY_BUFFER) { oops("'%s': a buffer holds numbers, not textures", p->text); break; }
+        if (t.half) { oops("'%s': demi is for the variables and the functions of a shader, what comes from outside is %s", p->text, type_text(t)); break; }
+        if (t.base == T_SAMPLER) way = WAY_UNIFORM;
+        if (way == WAY_BUFFER && kind != 'c') { oops("'%s': buffer[...] is for a @compute function (WebGPU)", p->text); break; }
+        if (way == WAY_BUFFER && t.base == T_BOOL) { oops("'%s': a buffer holds numbers, not bool: use u32", p->text); break; }
+        if (kind == 'c' && way == WAY_IN) {
+            oops("'%s': a @compute function gets its values from buffer[...] and uniform[...], and its place from gl_GlobalInvocationID", p->text);
+            break;
+        }
+        if (kind == 'c' && way == WAY_OUT) { oops("'%s': a @compute function writes its results in a buffer[...], not out[...]", p->text); break; }
+        if (t.base == T_BOOL && way != WAY_UNIFORM) { oops("'%s': a bool does not go from a shader to the other, use float", p->text); break; }
+        if (t.count > 0 && way != WAY_UNIFORM) { oops("'%s': an array comes from the page: uniform[%s]", p->text, type_text(t)); break; }
+        Var *v = add_var(p->text, t, way, 1);
+        if (!v) break;
+        v->global = way == WAY_UNIFORM;                              /* V0.90: a function reads it where it is */
+        char own[104], type[64];
+        snprintf(own, sizeof(own), "%s", v->glsl);
+        if (way == WAY_IN) {
+            int loc = kind == 'v' ? vin++ : varying_place(p->text);
+            int flat = kind == 'f' && is_whole(t);
+            putf(&ins, "%s@location(%d) %s%s: %s", ins.s ? ", " : "", loc, flat ? "@interpolate(flat) " : "", own, type_wgsl(t));
+            putf(&js_in, "%s%s: [%d, \"%s\"]", js_in.s ? ", " : "", p->text, loc, type_text(t));
+            if (assigned(code, p->text)) {                       /* a value that arrives cannot be changed: a copy can */
+                putf(&copies, "    var %s_ici = %s;\n", own, own);
+                strncat(v->glsl, "_ici", sizeof(v->glsl) - strlen(v->glsl) - 1);
+            }
+        } else if (way == WAY_UNIFORM && t.base == T_SAMPLER) {
+            if (nres + 2 > 96) { oops("too many textures and buffers in a shader"); break; }
+            snprintf(res[nres].decl, sizeof(res[0].decl), "@group(%d) @binding(%d) var %s: %s;\n", group, binding, own, type_wgsl(t));
+            snprintf(res[nres].word, sizeof(res[0].word), "%s", own);
+            snprintf(res[nres].js, sizeof(res[0].js), "%s: [%d", p->text, binding);
+            res[nres++].texture = 1;
+            binding++;
+            if (t.n != S_I2D && t.n != S_U2D) {
+                snprintf(res[nres].decl, sizeof(res[0].decl), "@group(%d) @binding(%d) var %s_sampler: %s;\n", group, binding, own,
+                         t.n == S_SHADOW ? "sampler_comparison" : "sampler");
+                snprintf(res[nres].word, sizeof(res[0].word), "%s_sampler", own);
+                snprintf(res[nres].js, sizeof(res[0].js), ", %d", binding);
+                res[nres++].texture = 2;
+                binding++;
+            }
+        } else if (way == WAY_UNIFORM) {
+            int al, size;
+            uniform_size(t, &al, &size);
+            offset = (offset + al - 1) / al * al;
+            if (al > align_all) align_all = al;
+            if (t.count) array_wgsl(t, type, sizeof(type));
+            else snprintf(type, sizeof(type), "%s", type_wgsl(t.base == T_BOOL ? ty(T_UINT, t.n) : t));
+            putf(&fields, "    %s%s: %s,\n", t.count ? "@align(16) " : "", own, type);
+            if (t.count) putf(&js_uni, "%s%s: [%d, \"%s\", %d]", js_uni.s ? ", " : "", p->text, offset, type_text(ty(t.base, t.n)), t.count);
+            else putf(&js_uni, "%s%s: [%d, \"%s\"]", js_uni.s ? ", " : "", p->text, offset, type_text(t));
+            offset += size;
+            if (t.base == T_BOOL && !t.count) {
+                if (t.n == 1) snprintf(v->glsl, sizeof(v->glsl), "(uni.%.90s != 0u)", own);
+                else snprintf(v->glsl, sizeof(v->glsl), "(uni.%.80s != vec%du(0u))", own, t.n);
+            } else snprintf(v->glsl, sizeof(v->glsl), "uni.%.98s", own);
+        } else if (way == WAY_OUT) {
+            int loc = kind == 'v' ? varying_place(p->text) : place++;
+            int flat = kind == 'v' && is_whole(t);
+            putf(&outs, "    @location(%d) %s%s: %s,\n", loc, flat ? "@interpolate(flat) " : "", own, type_wgsl(t));
+            putf(&js_out, "%s%s: [%d, \"%s\"]", js_out.s ? ", " : "", p->text, loc, type_text(t));
+            snprintf(v->glsl, sizeof(v->glsl), "sortie.%.96s", own);
+        } else {                                                     /* buffer[...] */
+            const char *access = assigned(code, p->text) ? "read_write" : "read";
+            array_wgsl(t, type, sizeof(type));
+            if (nres + 1 > 96) { oops("too many textures and buffers in a shader"); break; }
+            snprintf(res[nres].decl, sizeof(res[0].decl), "@group(%d) @binding(%d) var<storage, %s> %s: %s;\n", group, binding, access, own, type);
+            snprintf(res[nres].word, sizeof(res[0].word), "%s", own);
+            snprintf(res[nres].js, sizeof(res[0].js), "%s: [%d, \"%s\", \"%s\"]", p->text, binding, type_text(ty(t.base, t.n)), access);
+            res[nres++].texture = 0;
+            binding++;
+        }
+    }
+    if (kind == 'v' && vin > 16) oops("a @vertex function takes 16 values at most from the page, not %d", vin);
+    if (!failed) block(&body, code, 1);
+    if (!failed && gives && !returns(code)) { now_line = fn->line; oops("'%s' must end with return", fn->text); }
+    if (!failed && has_output_struct && !returns(code)) put(&body, "    return sortie;\n");
+    if (kind == 'v')
+        helper("clair_webgpu", "// WebGPU draws as WebGL 2 does: the page turns the image over, and z goes from 0 to w\n"
+               "fn clair_webgpu(p: vec4f) -> vec4f {\n    return vec4f(p.x, -p.y, (p.z + p.w) * 0.5, p.w);\n}\n\n");
+
+    /* the module: what the page gives, what goes out, the values of the GPU, the functions, the shader */
+    Buf entry = { 0 }, privates = { 0 }, start = { 0 };
+    for (size_t i = 0; i < sizeof(BUILT) / sizeof(BUILT[0]); i++) {
+        if (BUILT[i].kind != kind || (!uses_word(funcs.s, BUILT[i].name) && !uses_word(body.s, BUILT[i].name))) continue;
+        putf(&privates, "var<private> %s: %s;\n", BUILT[i].name, BUILT[i].type);
+        putf(&ins, "%s@builtin(%s) %s", ins.s ? ", " : "", BUILT[i].builtin, BUILT[i].param);
+        putf(&start, "    %s = %s;\n", BUILT[i].name, BUILT[i].value);
+    }
+    if (kind == 'f' && (uses_word(funcs.s, "gl_PointCoord") || uses_word(body.s, "gl_PointCoord")))
+        put(&privates, "var<private> gl_PointCoord: vec2f = vec2f(0.5);          // WebGPU draws its points one pixel wide\n");
+    if (kind == 'v' && (uses_word(funcs.s, "gl_PointSize") || uses_word(body.s, "gl_PointSize")))
+        put(&privates, "var<private> gl_PointSize: f32;                          // WebGPU draws its points one pixel wide\n");
+    if (kind == 'v' && !has_output_struct && (uses_word(funcs.s, "gl_Position") || uses_word(body.s, "gl_Position")))
+        put(&privates, "var<private> gl_Position: vec4f;\n");
+    if (kind == 'f') put(&head, "diagnostic(off, derivative_uniformity);\n\n");
+    has_uni = has_uni && (uses_word(funcs.s, "uni") || uses_word(body.s, "uni"));
+    for (int r = 0; r < nres; r++) {
+        int used = uses_word(funcs.s, res[r].word) || uses_word(body.s, res[r].word);
+        if (res[r].texture == 1) {                               /* the texture, then its sampler when it is used */
+            int with = r + 1 < nres && res[r + 1].texture == 2 && (uses_word(funcs.s, res[r + 1].word) || uses_word(body.s, res[r + 1].word));
+            if (used) { put(&binds, res[r].decl); putf(&js_tex, "%s%s%s]", js_tex.s ? ", " : "", res[r].js, with ? res[r + 1].js : ""); }
+            if (used && with) put(&binds, res[r + 1].decl);
+            if (r + 1 < nres && res[r + 1].texture == 2) r++;
+        } else if (used) {
+            put(&binds, res[r].decl);
+            putf(&js_buf, "%s%s", js_buf.s ? ", " : "", res[r].js);
+        }
+    }
+    if (has_uni) {
+        put(&head, "struct Uniformes {\n");
+        if (fields.s) put(&head, fields.s);
+        putf(&head, "};\n\n@group(%d) @binding(0) var<uniform> uni: Uniformes;\n", group);
+    }
+    if (binds.s) put(&head, binds.s);
+    if (has_uni || binds.s) put(&head, "\n");
+    if (has_output_struct) { put(&head, "struct Sortie {\n"); if (outs.s) put(&head, outs.s); put(&head, "};\n\n"); }
+    if (privates.s) { put(&head, privates.s); put(&head, "\n"); }
+    if (help.s) put(&head, help.s);
+    if (funcs.s) put(&head, funcs.s);
+    char name[104];
+    glsl_name(fn->text, name, sizeof(name));
+    if (kind == 'c') {
+        int size[3] = { 64, 1, 1 }, sizes = 1;
+        for (size_t i = 0; fn->decorators && i < fn->decorators->child_count; i++) {
+            const AstNode *d = fn->decorators->children[i];
+            if (d->kind != AST_CALL || !d->text || strcmp(d->text, "compute") != 0 || !d->child_count) continue;
+            sizes = (int)d->child_count;
+            for (size_t k = 0; k < d->child_count && k < 3; k++) size[k] = atoi(d->children[k]->text);
+        }
+        now_line = fn->line;
+        if (size[0] * size[1] * size[2] > 256 || !size[0] || !size[1] || !size[2])
+            oops("@compute(%d, %d, %d): a group holds 1 to 256 runs on WebGPU", size[0], size[1], size[2]);
+        putf(&entry, "@compute @workgroup_size(%d", size[0]);
+        for (int k = 1; k < sizes; k++) putf(&entry, ", %d", size[k]);
+        putf(&entry, ")\nfn %s(%s) {\n", name, ins.s ? ins.s : "");
+        putf(&js_out, "%staille_groupe: [%d, %d, %d]", "", size[0], size[1], size[2]);
+    } else {
+        putf(&entry, "@%s\nfn %s(%s) -> ", kind == 'v' ? "vertex" : "fragment", name, ins.s ? ins.s : "");
+        if (has_output_struct) put(&entry, "Sortie {\n");
+        else if (kind == 'v') put(&entry, "@builtin(position) vec4f {\n");
+        else putf(&entry, "@location(0) %s {\n", type_wgsl(f->result));
+    }
+    if (start.s) put(&entry, start.s);
+    if (copies.s) put(&entry, copies.s);
+    if (has_output_struct) put(&entry, "    var sortie: Sortie;\n");
+    if (body.s) put(&entry, body.s);
+    put(&entry, "}\n");
+    put(&head, entry.s);
+
+    /* for the page: the place of each value */
+    if (places && !failed) {
+        putf(places, "  %s: { groupe: %d", name, group);
+        if (js_in.s) putf(places, ", entrees: { %s }", js_in.s);
+        if (js_out.s && kind != 'c') putf(places, ", sorties: { %s }", js_out.s);
+        if (kind == 'c') putf(places, ", %s", js_out.s);
+        if (has_uni) putf(places, ", octets: %d, uniformes: { %s }", (offset + align_all - 1) / align_all * align_all, js_uni.s);
+        if (js_tex.s) putf(places, ", textures: { %s }", js_tex.s);
+        if (js_buf.s) putf(places, ", tampons: { %s }", js_buf.s);
+        put(places, " },\n");
+    }
+    free(funcs.s); free(body.s); free(copies.s); free(help.s); free(fields.s); free(binds.s); free(outs.s); free(ins.s);
+    free(js_in.s); free(js_out.s); free(js_uni.s); free(js_tex.s); free(js_buf.s); free(entry.s); free(privates.s); free(start.s);
+    helpers = NULL;
+    return head.s;
+}
+
 /* ---------- Files ---------- */
 
 static int ends(const char *s, const char *end) {
@@ -1323,6 +2156,73 @@ static int save(const char *path, const char *text) {
     if (!f || fputs(text, f) < 0 || fclose(f) != 0) { fprintf(stderr, "clair: cannot write %s\n", path); return 0; }
     return 1;
 }
+
+/* V0.92: the values a @vertex gives (out[...]) or a @fragment receives, by their names */
+static size_t varyings(const AstNode *fn, char names[][96], size_t max) {
+    int kind = glsl_is_shader(fn);
+    size_t count = 0;
+    for (size_t i = 0; kind && i + 1 < fn->child_count && count < max; i++) {
+        Way way;
+        Type t;
+        const AstNode *p = fn->children[i];
+        if (!p->type_name || !read_param(p->type_name, &way, &t) || t.base == T_SAMPLER || t.count) continue;
+        if ((kind == 'v' && way == WAY_OUT) || (kind == 'f' && way == WAY_IN)) snprintf(names[count++], 96, "%.95s", p->text);
+    }
+    return count;
+}
+
+/*
+ * V0.92: in WebGPU, a value goes from the @vertex to the @fragment by its place (@location), not by its
+ * name.  Each name gets one place for the whole file, the smallest that the names beside it do not have.
+ */
+static void place_varyings(void) {
+    char mine[16][96], other[16][96];
+    loc_count = 0;
+    for (size_t i = 0; i < fun_count && !failed; i++) {
+        size_t n = varyings(funs[i].fn, mine, 16);
+        for (size_t k = 0; k < n && !failed; k++) {
+            int known = 0, used[17] = { 0 };
+            for (int j = 0; j < loc_count; j++) known |= strcmp(loc_names[j], mine[k]) == 0;
+            if (known) continue;
+            for (size_t s = 0; s < fun_count; s++) {
+                size_t m = varyings(funs[s].fn, other, 16), here = 0;
+                for (size_t x = 0; x < m; x++) here |= strcmp(other[x], mine[k]) == 0;
+                for (size_t x = 0; here && x < m; x++)
+                    for (int j = 0; j < loc_count; j++) if (strcmp(loc_names[j], other[x]) == 0) used[loc_places[j]] = 1;
+            }
+            int place = 0;
+            while (place < 16 && used[place]) place++;
+            if (place == 16 || loc_count == 64) {
+                now_line = funs[i].fn->line;
+                oops("too many values between @vertex and @fragment: WebGPU takes 16 places");
+                return;
+            }
+            snprintf(loc_names[loc_count], sizeof(loc_names[0]), "%.95s", mine[k]);
+            loc_places[loc_count++] = place;
+        }
+    }
+}
+
+/* V0.92: the bytes of the uniforms, made by the page: shaders.remplis("ciel", { soleil: [0, 1, 0] }) */
+static const char *const FILL_JS =
+    "  value: function (nom, valeurs) {\n"
+    "    const p = this.places[nom];\n"
+    "    if (!p) throw new Error(\"remplis : pas de shader \" + nom);\n"
+    "    const octets = new ArrayBuffer(p.octets || 16), f = new Float32Array(octets), i = new Int32Array(octets), u = new Uint32Array(octets);\n"
+    "    for (const k in valeurs) {\n"
+    "      const d = p.uniformes && p.uniformes[k];\n"
+    "      if (!d) throw new Error(nom + \" : pas d'uniform \" + k);\n"
+    "      const [place, type, nombre] = d, v = valeurs[k], liste = typeof v === \"object\" ? v : [v];\n"
+    "      const vue = type[0] === \"i\" ? i : type[0] === \"u\" || type[0] === \"b\" ? u : f;\n"
+    "      const n = type === \"u32\" || !/\\d$/.test(type) ? 1 : +type[type.length - 1];\n"
+    "      const matrice = type.startsWith(\"mat\"), colonne = n === 2 ? 2 : 4, pas = matrice ? n * colonne : 4;\n"
+    "      let j = 0;\n"
+    "      for (let e = 0; e < (nombre || 1); e++)\n"
+    "        for (let c = 0; c < (matrice ? n : 1); c++)\n"
+    "          for (let r = 0; r < n; r++) vue[place / 4 + e * pas + c * colonne + r] = +liste[j++];\n"
+    "    }\n"
+    "    return octets;\n"
+    "  }\n";
 
 int glsl_file(AstNode *program, const char *input, const char *output) {
     prog = program;
@@ -1339,19 +2239,37 @@ int glsl_file(AstNode *program, const char *input, const char *output) {
         now_file = n->file;
         if (n->kind == AST_CLASS) { oops("classes do not exist in a shader yet: '%s'", n->text); break; }
         if (n->kind != AST_FUNCTION || strcmp(n->text, "main") == 0) continue;
-        if (n->decorators && !glsl_is_shader(n)) { oops("only @vertex and @fragment go before the functions of a shader"); break; }
+        if (n->decorators && !glsl_is_shader(n)) {
+            oops(glsl_wgsl ? "only @vertex, @fragment and @compute go before the functions of a shader"
+                           : "only @vertex and @fragment go before the functions of a shader");
+            break;
+        }
+        if (!glsl_wgsl && glsl_is_shader(n) == 'c') {           /* V0.92 */
+            oops("'%s' is a @compute: WebGL 2 has none, it runs with WebGPU: clair %s --wgsl -o shaders.js", n->text, input);
+            break;
+        }
         Type t;
         if (!function_type(n, &t)) break;
         funs[fun_count].fn = n;
         funs[fun_count++].result = t;
         shaders += glsl_is_shader(n) != 0;
     }
-    if (!failed && !shaders) { now_line = 0; oops("no shader in %s: write @fragment or @vertex before a def", input); }
+    if (!failed && !shaders) {
+        now_line = 0;
+        if (glsl_wgsl) oops("no shader in %s: write @fragment, @vertex or @compute before a def", input);
+        else
+        oops("no shader in %s: write @fragment or @vertex before a def", input);
+    }
+    if (!failed && glsl_wgsl) place_varyings();
 
     int js = output && ends(output, ".js");
     int one = output && (ends(output, ".glsl") || ends(output, ".frag") || ends(output, ".vert"));
-    Buf all = { 0 };
+    if (glsl_wgsl && one) { now_line = 0; oops("%s is a file of GLSL: a shader in WGSL goes in a .wgsl file, or a .js", output); }
+    if (glsl_wgsl) one = output && ends(output, ".wgsl");
+    Buf all = { 0 }, where = { 0 };
+    places = glsl_wgsl && js ? &where : NULL;
     if (!failed && one && shaders > 1) { now_line = 0; oops("%s holds one shader, and %s has %zu: give a name in .js, or a folder", output, input, shaders); }
+    char object[256] = "";
     if (js) {
         const char *name = strrchr(output, '/');
         name = name ? name + 1 : output;
@@ -1362,13 +2280,20 @@ int glsl_file(AstNode *program, const char *input, const char *output) {
         for (const char *c = name; *c && strcmp(c, ".js") != 0; c++) {
             char x[2] = { (char)(isalnum((unsigned char)*c) ? *c : '_'), 0 };
             put(&all, x);
+            size_t used = strlen(object);
+            if (used + 1 < sizeof(object)) { object[used] = x[0]; object[used + 1] = '\0'; }
         }
         put(&all, " = {\n");
     }
     for (size_t i = 0; i < fun_count && !failed; i++) {
         int kind = glsl_is_shader(funs[i].fn);
         if (!kind) continue;
-        char *text = write_shader(&funs[i], kind);
+        if (glsl_wgsl && js && (strcmp(funs[i].fn->text, "places") == 0 || strcmp(funs[i].fn->text, "remplis") == 0)) {
+            now_line = funs[i].fn->line;
+            oops("'%s' is a name the .js keeps for itself (%s.places, %s.remplis): give the shader another one", funs[i].fn->text, object, object);
+            break;
+        }
+        char *text = glsl_wgsl ? write_shader_wgsl(&funs[i], kind) : write_shader(&funs[i], kind);
         if (!failed && js) {
             char name[104];
             glsl_name(funs[i].fn->text, name, sizeof(name));
@@ -1379,7 +2304,8 @@ int glsl_file(AstNode *program, const char *input, const char *output) {
         else if (!failed && output) {
             char path[1024];
             if (mkdir(output, 0777) != 0 && errno != EEXIST) { fprintf(stderr, "clair: cannot make the folder %s\n", output); failed = 1; }
-            else if ((size_t)snprintf(path, sizeof(path), "%s/%s.%s", output, funs[i].fn->text, kind == 'v' ? "vert" : "frag") >= sizeof(path) ||
+            else if ((size_t)snprintf(path, sizeof(path), "%s/%s.%s", output, funs[i].fn->text,
+                                      glsl_wgsl ? "wgsl" : kind == 'v' ? "vert" : "frag") >= sizeof(path) ||
                      !save(path, text)) failed = 1;
         }
         free(text);
@@ -1397,6 +2323,22 @@ int glsl_file(AstNode *program, const char *input, const char *output) {
         free(unused.s);
     }
     if (js) put(&all, "};\n");
+    if (js && glsl_wgsl && where.s) {                   /* V0.92: for WebGPU, where each value goes */
+        putf(&all, "\n/*\n * WebGPU: for each shader, its @group ; the @location of what comes in (entrees) and goes out (sorties) ;\n"
+                   " * its uniforms in one buffer at @binding(0): [byte, type, number of elements] ; its textures: [binding of\n"
+                   " * the texture, of its sampler] ; its buffers: [binding, type, access].  %s.remplis(\"shader\", { name: value })\n"
+                   " * gives the bytes of the uniforms for device.queue.writeBuffer(), the values written as for gl.uniform*v.\n"
+                   " * The page turns the canvas over (transform: scaleY(-1)) and draws with frontFace: \"cw\", as WebGL 2 does.\n */\n",
+             object);
+        putf(&all, "Object.defineProperty(%s, \"places\", { value: {\n", object);
+        put(&all, where.s);
+        put(&all, "} });\n");
+        putf(&all, "Object.defineProperty(%s, \"remplis\", {\n", object);
+        put(&all, FILL_JS);
+        put(&all, "});\n");
+    }
+    places = NULL;
+    free(where.s);
     if (!failed && (js || one) && !save(output, all.s ? all.s : "")) failed = 1;
     free(all.s);
     free(funs);

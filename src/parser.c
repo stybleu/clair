@@ -1564,7 +1564,8 @@ static int parse_inner_type(Parser *p, char *out, size_t size) {
 static int parse_shader_type(Parser *p, char *out, size_t size, int inside) {
     Token t = p->current;
     int way = !inside && t.kind == TOKEN_IDENTIFIER &&
-              ((t.length == 7 && strncmp(t.start, "uniform", 7) == 0) || (t.length == 3 && strncmp(t.start, "out", 3) == 0));
+              ((t.length == 7 && strncmp(t.start, "uniform", 7) == 0) || (t.length == 3 && strncmp(t.start, "out", 3) == 0) ||
+               (t.length == 6 && strncmp(t.start, "buffer", 6) == 0));          /* V0.92: buffer[float], for @compute */
     if (t.kind != TOKEN_IDENTIFIER && t.kind != TOKEN_INT && t.kind != TOKEN_FLOAT && t.kind != TOKEN_BOOL) return 0;
     Lexer ahead = p->lexer;
     int array = p->lexer.source && lexer_next(&ahead).kind == TOKEN_LBRACKET && lexer_next(&ahead).kind == TOKEN_INTEGER &&
@@ -2940,13 +2941,15 @@ AstNode *parser_parse_program(Parser *p) {
             size_t at_line = p->current.line, at_column = p->current.column;
             next(p);
             if (!decorators) decorators = ast_new(AST_BLOCK, NULL, 0);
-            /* V0.87: @fragment and @vertex, without parentheses */
-            int shader = p->current.kind == TOKEN_IDENTIFIER &&
+            /* V0.87: @fragment and @vertex, without parentheses ; V0.92: @compute, @compute(64), @compute(8, 8) */
+            int compute = p->current.kind == TOKEN_IDENTIFIER && p->current.length == 7 && strncmp(p->current.start, "compute", 7) == 0;
+            int shader = compute || (p->current.kind == TOKEN_IDENTIFIER &&
                          ((p->current.length == 8 && strncmp(p->current.start, "fragment", 8) == 0) ||
-                          (p->current.length == 6 && strncmp(p->current.start, "vertex", 6) == 0));
+                          (p->current.length == 6 && strncmp(p->current.start, "vertex", 6) == 0)));
             if (shader && !glsl_mode) {
                 fprintf(stderr, "parse error at %zu:%zu: @%.*s is a shader, for the GPU: translate it with "
-                                "clair file.cl --glsl -o shaders.js\n", at_line, at_column, (int)p->current.length, p->current.start);
+                                "clair file.cl %s -o shaders.js\n", at_line, at_column, (int)p->current.length, p->current.start,
+                                compute ? "--wgsl" : "--glsl");
                 ast_free(decorators);
                 p->had_error = 1;
                 ast_free(program);
@@ -2958,6 +2961,28 @@ AstNode *parser_parse_program(Parser *p) {
             if (shader || door) {
                 call = ast_new(AST_CALL, p->current.start, p->current.length);
                 next(p);
+                /* V0.92: @compute(8, 8): the size of a group of the GPU, whole numbers written as such */
+                if (compute && call && p->current.kind == TOKEN_LPAREN) {
+                    next(p);
+                    while (call && p->current.kind == TOKEN_INTEGER) {
+                        AstNode *size = ast_new(AST_INTEGER, p->current.start, p->current.length);
+                        if (!size || !ast_add_child(call, size)) { ast_free(size); ast_free(call); call = NULL; break; }
+                        size->line = p->current.line;
+                        next(p);
+                        if (p->current.kind != TOKEN_COMMA) break;
+                        next(p);
+                    }
+                    if (call && (call->child_count < 1 || call->child_count > 3 || p->current.kind != TOKEN_RPAREN)) {
+                        fprintf(stderr, "parse error at %zu:%zu: @compute takes 1 to 3 whole numbers, like @compute(64) or @compute(8, 8)\n",
+                                p->current.line, p->current.column);
+                        ast_free(call);
+                        ast_free(decorators);
+                        p->had_error = 1;
+                        ast_free(program);
+                        return NULL;
+                    }
+                    if (call) next(p);
+                }
             } else if (decorators) call = parse_expression(p);
             if (!call || (call->kind != AST_CALL && call->kind != AST_METHOD_CALL)) {
                 if (call) fprintf(stderr, "parse error at %zu:%zu: write a call after @, like @web.route(\"/\")\n", at_line, at_column);

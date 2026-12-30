@@ -1,0 +1,1 @@
+shader error: @compute(32, 32, 1): a group holds 1 to 256 runs on WebGPU (line 2)

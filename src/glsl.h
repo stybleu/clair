@@ -20,6 +20,9 @@
 /* 1: the parser reads uniform[...], out[...], vec4[16] and `a if c else b` */
 extern int glsl_mode;
 
+/* V0.92: 1: the shaders are written in WGSL, for WebGPU (clair --wgsl), with their @compute and buffer[...] */
+extern int glsl_wgsl;
+
 /* The GLSL type written in a shader ("vec3", "uniform[vec4[16]]"), checked by glsl_file: 1, or 0 */
 int glsl_is_shader(const AstNode *fn);
 

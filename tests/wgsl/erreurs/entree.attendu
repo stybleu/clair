@@ -1,0 +1,1 @@
+shader error: 'i': a @compute function gets its values from buffer[...] and uniform[...], and its place from gl_GlobalInvocationID (line 2)

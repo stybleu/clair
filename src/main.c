@@ -488,6 +488,7 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--check") == 0) check_only = 1;   /* V0.59: the errors, without compiling */
         else if (strcmp(argv[i], "--fma") == 0) allow_fma = 1;
         else if (strcmp(argv[i], "--glsl") == 0) glsl_mode = 1;     /* V0.87: the shaders, for the GPU */
+        else if (strcmp(argv[i], "--wgsl") == 0) glsl_mode = glsl_wgsl = 1;   /* V0.92: the same, for WebGPU */
         else if (strcmp(argv[i], "--module") == 0) module_mode = 1; /* V0.88: the @export functions, for a page */
         else if (!input && argv[i][0] != '-') input = argv[i];
         else { input = NULL; break; }
@@ -502,11 +503,12 @@ int main(int argc, char **argv) {
         fprintf(stderr, "usage: %s input.cl -o output [--sans-verif] [--fma] [--dce] [--ad] [--diagnostics] [--test]\n"
                         "       %s input.cl --check     (finds the errors without compiling)\n"
                         "       %s input.cl --glsl -o shaders.js   (its @vertex and @fragment, in GLSL)\n"
+                        "       %s input.cl --wgsl -o shaders.js   (the same and its @compute, in WGSL for WebGPU)\n"
                         "       %s input.cl --module -o calculs.js (its @export functions, for a web page)\n"
                         "       %s                      (the console: >>> let a = 6)\n"
                         "       %s -c \"print(6 * 7)\"    (runs these lines)\n"
                         "       %s jeu.py [-o jeu]       (a Python program, translated into Clair: jeu.cl)\n",
-                argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
+                argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
         return 2;
     }
     codegen_set_unchecked(unchecked);
@@ -529,7 +531,7 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    /* V0.87: clair --glsl: no C, the shaders are checked and written in GLSL */
+    /* V0.87: clair --glsl: no C, the shaders are checked and written in GLSL ; V0.92: --wgsl, in WGSL */
     if (glsl_mode) {
         int ok = modules_resolve(program, input) && tables_resolve(program) && glsl_file(program, input, check_only ? NULL : output);
         ast_free(program);

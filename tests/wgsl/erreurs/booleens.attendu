@@ -1,0 +1,1 @@
+shader error: 'xs': a buffer holds numbers, not bool: use u32 (line 2)

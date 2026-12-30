@@ -1,0 +1,1 @@
+shader error: 'calcul' is a @compute: WebGL 2 has none, it runs with WebGPU: clair tests/glsl/erreurs/compute.cl --wgsl -o shaders.js (line 2)

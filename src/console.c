@@ -419,6 +419,9 @@ static int executer(const char *programme, Texte *nouvelles, int premiere, int l
         for (;;) {
             char *esc = memchr(vu.p + pris, '\x1b', vu.n - pris);
             size_t jusqua = esc ? (size_t)(esc - vu.p) : vu.n;
+            /* V0.92: a line goes out whole: "Clair runtime error: ..." and its " (line N)" come in two writes,
+               and the second one, read alone, kept its line number */
+            if (!esc && apres) while (jusqua > pris && vu.p[jusqua - 1] != '\n') jusqua--;
             if (jusqua > pris) {
                 if (apres) montrer_sortie(vu.p + pris, jusqua - pris, premiere, lignes);
                 else tx_add(&cache, vu.p + pris, jusqua - pris);
@@ -464,6 +467,10 @@ static int executer(const char *programme, Texte *nouvelles, int premiere, int l
         memmove(vu.p, vu.p + pris, vu.n - pris);
         vu.n -= pris;
         vu.p[vu.n] = '\0';
+    }
+    if (vu.n) {                                                /* the end, without a newline */
+        if (apres) montrer_sortie(vu.p, vu.n, premiere, lignes);
+        else tx_add(&cache, vu.p, vu.n);
     }
     if (entree_ouverte) close(entree[1]);
     close(sortie[0]);

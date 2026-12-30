@@ -1,0 +1,1 @@
+shader error: dFdx() compares a point with its neighbours, in a @fragment function only (line 2)

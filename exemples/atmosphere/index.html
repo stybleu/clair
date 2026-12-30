@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Atmosphère WebGL 2 et WebGPU</title>
+<meta name="claude:search" content="Une page de test qui dessine la même atmosphère de planète, vue de l'espace, avec WebGL 2 et avec WebGPU, côte à côte. Elle mesure le temps que prend chaque image sur la carte graphique et compare les deux images point par point. On tourne autour de la planète au doigt et on choisit la résolution et la finesse du calcul.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Outfit:wght@600&family=Inter:wght@400;600&display=swap">
+<style>
+:root{color-scheme:dark;--bg:#04060c;--panel:#0b1222;--line:#1b2742;--ink:#e9eef8;--dim:#93a1bd;--sky:#7cc8ff}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+h1{font:600 clamp(26px,4vw,40px)/1.05 Outfit,system-ui,sans-serif;margin:0}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+header{padding:18px max(3vw,16px) 6px;display:flex;flex-wrap:wrap;gap:6px 18px;align-items:baseline}
+header p{margin:0;color:var(--dim);font-size:15px}
+main{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding:10px max(3vw,16px)}
+@media (orientation:portrait),(max-width:700px){main{grid-template-columns:minmax(0,1fr)}.vue{aspect-ratio:16/10}}
+figure{margin:0;background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden;display:flex;flex-direction:column}
+.vue{position:relative;aspect-ratio:4/3;background:#000;touch-action:none}
+canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+#gpu{transform:scaleY(-1)}
+.absent{position:absolute;inset:0;display:none;place-items:center;padding:20px;text-align:center;color:var(--dim)}
+figcaption{display:flex;align-items:baseline;gap:10px 16px;flex-wrap:wrap;padding:12px 16px 14px}
+figcaption b{font:600 15px Outfit,system-ui,sans-serif;letter-spacing:.01em}
+.ms{font:600 clamp(28px,3.6vw,40px)/1 Outfit,system-ui,sans-serif;color:var(--sky)}
+.ms small{font:400 15px Inter,system-ui,sans-serif;color:var(--dim);margin-left:6px}
+.detail{color:var(--dim);font-size:13px;flex-basis:100%}
+</style>
+<header>
+  <h1>Atmosphère : WebGL 2 et WebGPU</h1>
+  <p>Le même fichier <code>atmosphere.cl</code>, traduit par Clair en GLSL et en WGSL. Glissez le doigt sur une image pour tourner autour de la planète.</p>
+</header>
+<main>
+  <figure>
+    <div class="vue" id="vue-gl"><canvas id="gl"></canvas><div class="absent" id="sans-gl">WebGL 2 n'est pas dans ce navigateur.</div></div>
+    <figcaption><b>WebGL 2</b><span class="ms" id="ms-gl">…</span><span class="detail" id="d-gl">en attente de la première image</span></figcaption>
+  </figure>
+  <figure>
+    <div class="vue" id="vue-gpu"><canvas id="gpu"></canvas><div class="absent" id="sans-gpu">WebGPU n'est pas dans ce navigateur : il faut Chrome 121 ou plus, sur Android 12 ou plus.</div></div>
+    <figcaption><b>WebGPU</b><span class="ms" id="ms-gpu">…</span><span class="detail" id="d-gpu">en attente de la première image</span></figcaption>
+  </figure>
+</main>
+
+<style>
+.reglages{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:end;padding:4px max(3vw,16px) 8px}
+label{display:grid;gap:4px;font-size:13px;color:var(--dim)}
+select,button,input[type=range]{font:16px Inter,system-ui,sans-serif}
+select,button{min-height:44px;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:0 14px}
+button{cursor:pointer;font-weight:600}
+button.fort{background:var(--sky);color:#04101f;border-color:var(--sky)}
+input[type=range]{width:min(220px,60vw);accent-color:var(--sky);min-height:44px}
+:focus-visible{outline:2px solid var(--sky);outline-offset:2px}
+.bilan{padding:6px max(3vw,16px) 24px;color:var(--dim);font-size:15px;max-width:1240px}
+.bilan p{margin:6px 0}
+#ecart{color:var(--ink)}
+details{margin:10px 0;border:1px solid var(--line);border-radius:10px;background:var(--panel)}
+summary{min-height:44px;display:flex;align-items:center;padding:0 14px;cursor:pointer;color:var(--ink)}
+pre{margin:0;padding:12px 14px;overflow-x:auto;font-size:13px;line-height:1.45;color:#cfe3ff;border-top:1px solid var(--line)}
+</style>
+<section class="reglages">
+  <label for="echelle">Résolution
+    <select id="echelle"><option value="0.5">50 %</option><option value="0.75" selected>75 %</option><option value="1">100 %</option></select>
+  </label>
+  <label for="marches">Pas le long de chaque rayon
+    <select id="marches"><option>8</option><option selected>16</option><option>32</option><option>64</option></select>
+  </label>
+  <label for="rafale">Images à la suite par mesure
+    <select id="rafale"><option>1</option><option>4</option><option selected>8</option><option>16</option></select>
+  </label>
+  <label for="loin">Distance du centre
+    <input id="loin" type="range" min="7200" max="30000" step="100" value="13500">
+  </label>
+  <button id="pause" type="button">Pause</button>
+  <button id="comparer" class="fort" type="button">Comparer les deux images</button>
+</section>
+<section class="bilan">
+  <p id="ecart">Les deux images sortent du même code Clair ; « Comparer » les mesure point par point.</p>
+  <p id="taille"></p>
+  <p id="carte"></p>
+  <p>Chaque mesure dessine plusieurs images à la suite, puis attend que la carte graphique ait fini, et divise le temps par le nombre d'images : l'attente de la réponse, qui prend plusieurs millisecondes sur Android, se partage ainsi entre elles. La moyenne porte sur les 60 dernières mesures. Quand le navigateur donne un minuteur de la carte graphique, son temps seul est indiqué en plus.</p>
+  <details><summary>Le shader du ciel en GLSL (WebGL 2)</summary><pre id="code-gl"></pre></details>
+  <details><summary>Le même en WGSL (WebGPU)</summary><pre id="code-gpu"></pre></details>
+</section>
+
+<!-- les shaders, écrits par Clair : clair atmosphere.cl --glsl -o atmosphere_gl.js ; clair atmosphere.cl --wgsl -o atmosphere_gpu.js -->
+<script src="atmosphere_gl.js"></script>
+<script src="atmosphere_gpu.js"></script>
+<!-- fin des shaders -->
+<script>
+{
+const $ = id => document.getElementById(id);
+const TRI = new Float32Array([-1, -1, 3, -1, -1, 3]);                  // un triangle qui couvre l'écran
+const etat = { echelle: 0.75, marches: 16, rafale: 8, pause: false, tour: 0.7, haut: 0.3, loin: 13500, temps: 0, avant: 0 };
+const temps = { gl: [], gpu: [], glSeul: [], gpuSeul: [] };
+const fr = (x, n = 1) => x.toLocaleString("fr-FR", { minimumFractionDigits: n, maximumFractionDigits: n });
+const norme = v => { const l = Math.hypot(...v); return v.map(x => x / l); };
+const croix = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const garde = (liste, x) => { liste.push(x); if (liste.length > 60) liste.shift(); };
+const moyenne = l => l.reduce((a, b) => a + b, 0) / l.length;
+
+// ce que les deux shaders reçoivent : l'œil, son regard, le soleil, la forme de l'image, le nombre de pas
+function valeurs(largeur, hauteur) {
+  const { tour, haut, loin } = etat;
+  const oeil = [loin * Math.sin(tour) * Math.cos(haut), loin * Math.sin(haut), loin * Math.cos(tour) * Math.cos(haut)];
+  const dos = norme(oeil), droite = norme(croix([0, 1, 0], dos)), dessus = croix(dos, droite);
+  const a = 1.5 + etat.temps * 0.06;                               // le soleil tourne lentement
+  return { oeil, regard: [...droite, ...dessus, ...dos], soleil: norme([Math.cos(a), 0.35, Math.sin(a)]),
+           rapport: largeur / hauteur, marches: etat.marches };
+}
+
+/* ---------- WebGL 2 ---------- */
+const cgl = $("gl");
+const gl = cgl.getContext("webgl2", { antialias: false, alpha: false, preserveDrawingBuffer: true, powerPreference: "high-performance" });
+let prog = null, lieux = {}, minuteur = null, attentes = [], rendu = "";
+if (gl) {
+  const shader = (type, code) => {
+    const s = gl.createShader(type); gl.shaderSource(s, code); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    return s;
+  };
+  prog = gl.createProgram();
+  gl.attachShader(prog, shader(gl.VERTEX_SHADER, atmosphere_gl.ecran));
+  gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, atmosphere_gl.ciel));
+  gl.linkProgram(prog);
+  gl.useProgram(prog);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, TRI, gl.STATIC_DRAW);
+  const p = gl.getAttribLocation(prog, "p");
+  gl.enableVertexAttribArray(p);
+  gl.vertexAttribPointer(p, 2, gl.FLOAT, false, 0, 0);
+  for (const k of ["oeil", "regard", "soleil", "rapport", "marches"]) lieux[k] = gl.getUniformLocation(prog, k);
+  minuteur = gl.getExtension("EXT_disjoint_timer_query_webgl2");
+  const info = gl.getExtension("WEBGL_debug_renderer_info");
+  rendu = info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+} else { $("sans-gl").style.display = "grid"; }
+
+function dessineGL(v) {
+  gl.viewport(0, 0, cgl.width, cgl.height);
+  gl.uniform3fv(lieux.oeil, v.oeil);
+  gl.uniformMatrix3fv(lieux.regard, false, v.regard);
+  gl.uniform3fv(lieux.soleil, v.soleil);
+  gl.uniform1f(lieux.rapport, v.rapport);
+  gl.uniform1i(lieux.marches, v.marches);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+
+const unPoint = new Uint8Array(4);
+function imageGL(v) {
+  const fois = etat.rafale;
+  const q = minuteur && attentes.length < 4 ? gl.createQuery() : null;
+  const t0 = performance.now();
+  if (q) gl.beginQuery(minuteur.TIME_ELAPSED_EXT, q);
+  for (let k = 0; k < fois; k++) dessineGL(v);
+  if (q) { gl.endQuery(minuteur.TIME_ELAPSED_EXT); attentes.push([q, fois]); }
+  gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, unPoint);    // attend que la carte graphique ait fini
+  garde(temps.gl, (performance.now() - t0) / fois);
+  while (attentes.length && gl.getQueryParameter(attentes[0][0], gl.QUERY_RESULT_AVAILABLE)) {
+    const [fait, n] = attentes.shift();
+    if (!gl.getParameter(minuteur.GPU_DISJOINT_EXT)) garde(temps.glSeul, gl.getQueryParameter(fait, gl.QUERY_RESULT) / 1e6 / n);
+    gl.deleteQuery(fait);
+  }
+}
+
+/* ---------- WebGPU ---------- */
+const cgpu = $("gpu");
+let gpu = null;
+
+async function ouvreGPU() {
+  if (!navigator.gpu) throw new Error("pas de WebGPU");
+  const carte = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
+  if (!carte) throw new Error("pas de carte graphique pour WebGPU");
+  const chrono = carte.features.has("timestamp-query");
+  const device = await carte.requestDevice({ requiredFeatures: chrono ? ["timestamp-query"] : [] });
+  const ctx = cgpu.getContext("webgpu"), format = navigator.gpu.getPreferredCanvasFormat();
+  ctx.configure({ device, format, alphaMode: "opaque" });
+  const S = atmosphere_gpu, P = S.places;
+  const sommet = device.createShaderModule({ code: S.ecran }), couleur = device.createShaderModule({ code: S.ciel });
+  const tuyau = f => device.createRenderPipeline({ layout: "auto",
+    vertex: { module: sommet, entryPoint: "ecran", buffers: [{ arrayStride: 8, attributes: [{ shaderLocation: P.ecran.entrees.p[0], offset: 0, format: "float32x2" }] }] },
+    fragment: { module: couleur, entryPoint: "ciel", targets: [{ format: f }] },
+    primitive: { topology: "triangle-list", frontFace: "cw" } });           // le sens des triangles de WebGL 2
+  const tuyaux = { [format]: tuyau(format) };
+  const coins = device.createBuffer({ size: TRI.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+  device.queue.writeBuffer(coins, 0, TRI);
+  const uni = device.createBuffer({ size: P.ciel.octets, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const groupes = f => [0, 1].map(g => device.createBindGroup({ layout: tuyaux[f].getBindGroupLayout(g),
+    entries: g === P.ciel.groupe ? [{ binding: 0, resource: { buffer: uni } }] : [] }));
+  const liens = { [format]: groupes(format) };
+  const q = chrono ? device.createQuerySet({ type: "timestamp", count: 2 }) : null;
+  const resout = chrono ? device.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }) : null;
+  const lus = chrono ? [0, 1, 2].map(() => ({ libre: true, b: device.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }) })) : [];
+  gpu = { carte, device, ctx, format, tuyau, tuyaux, groupes, liens, coins, uni, q, resout, lus };
+}
+
+function dessineGPU(v, vue, f, fois = 1) {
+  const { device, coins, uni, q, resout, lus } = gpu;
+  if (!gpu.tuyaux[f]) { gpu.tuyaux[f] = gpu.tuyau(f); gpu.liens[f] = gpu.groupes(f); }
+  device.queue.writeBuffer(uni, 0, atmosphere_gpu.remplis("ciel", v));
+  const enc = device.createCommandEncoder();
+  const lu = q && lus.find(x => x.libre);
+  for (let k = 0; k < fois; k++) {
+    const temps = {};                                           // le minuteur : au début de la première, à la fin de la dernière
+    if (lu && k === 0) temps.beginningOfPassWriteIndex = 0;
+    if (lu && k === fois - 1) temps.endOfPassWriteIndex = 1;
+    const passe = enc.beginRenderPass({ colorAttachments: [{ view: vue, loadOp: "clear", storeOp: "store", clearValue: [0, 0, 0, 1] }],
+      ...(lu && (k === 0 || k === fois - 1) ? { timestampWrites: { querySet: q, ...temps } } : {}) });
+    passe.setPipeline(gpu.tuyaux[f]);
+    passe.setVertexBuffer(0, coins);
+    gpu.liens[f].forEach((g, i) => passe.setBindGroup(i, g));
+    passe.draw(3);
+    passe.end();
+  }
+  if (lu) { enc.resolveQuerySet(q, 0, 2, resout, 0); enc.copyBufferToBuffer(resout, 0, lu.b, 0, 16); lu.libre = false; lu.fois = fois; }
+  return { enc, lu };
+}
+
+async function imageGPU(v) {
+  const fois = etat.rafale;
+  const t0 = performance.now();
+  const { enc, lu } = dessineGPU(v, gpu.ctx.getCurrentTexture().createView(), gpu.format, fois);
+  gpu.device.queue.submit([enc.finish()]);
+  await gpu.device.queue.onSubmittedWorkDone();                           // la carte graphique a fini
+  garde(temps.gpu, (performance.now() - t0) / fois);
+  if (lu) lu.b.mapAsync(GPUMapMode.READ).then(() => {
+    const t = new BigInt64Array(lu.b.getMappedRange());
+    const d = Number(t[1] - t[0]) / 1e6 / lu.fois;
+    lu.b.unmap(); lu.libre = true;
+    if (d > 0 && d < 1000) garde(temps.gpuSeul, d);
+  }).catch(() => { lu.libre = true; });
+}
+
+/* ---------- les deux images, à la même taille ---------- */
+function taille() {
+  const boite = $("vue-gl").getBoundingClientRect();
+  const r = devicePixelRatio || 1;
+  const w = Math.max(64, Math.round(boite.width * r * etat.echelle)), h = Math.max(48, Math.round(boite.height * r * etat.echelle));
+  for (const c of [cgl, cgpu]) if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+  $("taille").textContent = `Chaque image fait ${w} × ${h} points, soit ${fr(w * h / 1e6, 2)} million de rayons, chacun avec ${etat.marches} pas dans l'air et 6 vers le soleil à chaque pas.`;
+}
+const regarde = new ResizeObserver(taille);
+regarde.observe($("vue-gl"));
+
+function montre(nom, liste, seul) {
+  if (!liste.length) return;
+  const ms = moyenne(liste);
+  $("ms-" + nom).innerHTML = `${fr(ms)} ms<small>par image</small>`;
+  let texte = `soit ${fr(1000 / ms, 0)} images par seconde au plus`;
+  if (seul.length) texte += ` ; minuteur de la carte graphique : ${fr(moyenne(seul), 2)} ms`;
+  $("d-" + nom).textContent = texte;
+}
+
+let dernier = 0;
+async function boucle(t) {
+  const dt = etat.avant ? Math.min(t - etat.avant, 100) / 1000 : 0;
+  etat.avant = t;
+  if (!etat.pause) etat.temps += dt;
+  const v = valeurs(cgl.width, cgl.height);
+  try {
+    if (gl) imageGL(v);
+    if (gpu) await imageGPU(v);
+  } catch (e) { $("ecart").textContent = "Erreur : " + e.message; return; }
+  if (t - dernier > 300) { dernier = t; montre("gl", temps.gl, temps.glSeul); montre("gpu", temps.gpu, temps.gpuSeul); }
+  requestAnimationFrame(boucle);
+}
+
+/* ---------- comparer les deux images point par point ---------- */
+async function compare() {
+  if (!gl || !gpu) { $("ecart").textContent = "Il faut WebGL 2 et WebGPU pour comparer."; return; }
+  const w = cgl.width, h = cgl.height, v = valeurs(w, h);
+  dessineGL(v);
+  const a = new Uint8Array(w * h * 4);
+  gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, a);
+  const { device } = gpu;
+  const cible = device.createTexture({ size: [w, h], format: "rgba8unorm", usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+  const ligne = Math.ceil(w * 4 / 256) * 256;
+  const lu = device.createBuffer({ size: ligne * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  const { enc } = dessineGPU(v, cible.createView(), "rgba8unorm");
+  enc.copyTextureToBuffer({ texture: cible }, { buffer: lu, bytesPerRow: ligne }, [w, h]);
+  device.queue.submit([enc.finish()]);
+  await lu.mapAsync(GPUMapMode.READ);
+  const b = new Uint8Array(lu.getMappedRange());
+  let somme = 0, plus = 0, loin = 0;
+  for (let y = 0; y < h; y++)                  // la ligne y de WebGL 2 est la ligne y de WebGPU : Clair dessine pareil
+    for (let x = 0; x < w * 4; x++) {
+      if ((x & 3) === 3) continue;
+      const e = Math.abs(a[y * w * 4 + x] - b[y * ligne + x]);
+      somme += e; if (e > plus) plus = e; if (e > 2) loin++;
+    }
+  lu.unmap(); lu.destroy(); cible.destroy();
+  const n = w * h * 3;
+  $("ecart").textContent = `Écart entre les deux images : ${fr(somme / n, 3)} sur 255 en moyenne, ${plus} au plus ; ` +
+    `${fr(100 * loin / n, 2)} % des valeurs diffèrent de plus de 2. ` + (plus <= 2 ? "Ce sont les mêmes images." : "Les images sont presque les mêmes : la différence vient des calculs arrondis de chaque carte graphique.");
+}
+
+/* ---------- réglages et doigt ---------- */
+$("echelle").onchange = e => { etat.echelle = +e.target.value; taille(); temps.gl.length = temps.gpu.length = temps.glSeul.length = temps.gpuSeul.length = 0; };
+$("marches").onchange = e => { etat.marches = +e.target.value; taille(); temps.gl.length = temps.gpu.length = temps.glSeul.length = temps.gpuSeul.length = 0; };
+$("rafale").onchange = e => { etat.rafale = +e.target.value; temps.gl.length = temps.gpu.length = temps.glSeul.length = temps.gpuSeul.length = 0; };
+$("loin").oninput = e => { etat.loin = +e.target.value; };
+$("pause").onclick = e => { etat.pause = !etat.pause; e.target.textContent = etat.pause ? "Reprendre" : "Pause"; };
+$("comparer").onclick = () => compare().catch(e => { $("ecart").textContent = "Erreur : " + e.message; });
+for (const id of ["vue-gl", "vue-gpu"]) {
+  const el = $(id);
+  let doigt = null;
+  el.addEventListener("pointerdown", e => { doigt = [e.clientX, e.clientY]; el.setPointerCapture(e.pointerId); });
+  el.addEventListener("pointermove", e => {
+    if (!doigt) return;
+    etat.tour -= (e.clientX - doigt[0]) * 0.006;
+    etat.haut = Math.max(-1.3, Math.min(1.3, etat.haut + (e.clientY - doigt[1]) * 0.006));
+    doigt = [e.clientX, e.clientY];
+  });
+  el.addEventListener("pointerup", () => { doigt = null; });
+  el.addEventListener("pointercancel", () => { doigt = null; });
+}
+
+$("code-gl").textContent = atmosphere_gl.ciel;
+$("code-gpu").textContent = atmosphere_gpu.ciel;
+taille();
+ouvreGPU().then(() => {
+  const i = gpu.carte.info || {};
+  const nom = [i.vendor, i.architecture, i.description].filter(Boolean).join(" ");
+  $("carte").textContent = (gl ? `WebGL 2 dessine avec ${rendu}. ` : "") + (nom ? `WebGPU dessine avec ${nom}.` : "");
+}).catch(e => {
+  $("sans-gpu").style.display = "grid";
+  if (navigator.gpu) $("sans-gpu").textContent = "WebGPU ne s'ouvre pas ici : " + e.message;
+  if (gl) $("carte").textContent = `WebGL 2 dessine avec ${rendu}.`;
+}).finally(() => requestAnimationFrame(boucle));
+}
+</script>
+</body>
+</html>

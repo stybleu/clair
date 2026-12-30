@@ -1596,6 +1596,45 @@ if ./build/clair tests/glsl/couleurs.cl -o build/glsl_test/non 2> build/glsl_tes
 fi
 printf '%s\n' 'glsl : OK -> V0.87, @vertex et @fragment, uniform, out, tableaux, textures, a if c else b, types devines, entiers devenus float, fonctions d un module, un fichier .js ou un dossier, erreurs avec leur ligne'
 
+# V0.92 : les memes shaders en WGSL pour WebGPU, sans changer le code Clair, et @compute
+wgsl_echec() { printf '%s\n' "wgsl : ECHEC ($1)" >&2; exit 1; }
+rm -rf build/wgsl_test && mkdir -p build/wgsl_test
+./build/clair tests/glsl/couleurs.cl --wgsl -o build/wgsl_test/couleurs.js || wgsl_echec "couleurs.cl ne se traduit pas"
+cmp build/wgsl_test/couleurs.js tests/wgsl/couleurs.expected || { diff tests/wgsl/couleurs.expected build/wgsl_test/couleurs.js | head -n 8 >&2; wgsl_echec couleurs.cl; }
+./build/clair tests/glsl/module.cl --wgsl -o build/wgsl_test/dossier || wgsl_echec "module.cl ne se traduit pas"
+cat build/wgsl_test/dossier/tache.wgsl build/wgsl_test/dossier/place.wgsl | cmp - tests/wgsl/module.expected || wgsl_echec module.cl
+./build/clair tests/glsl/point.cl --wgsl -o build/wgsl_test/point.wgsl || wgsl_echec "point.cl ne se traduit pas"
+cmp build/wgsl_test/point.wgsl tests/wgsl/point.expected || wgsl_echec point.cl
+./build/clair tests/wgsl/tout.cl --wgsl -o build/wgsl_test/tout.js || wgsl_echec "tout.cl ne se traduit pas"
+[ "$(md5sum < build/wgsl_test/tout.js | cut -c1-32)" = eab871e03c15dbc6e6905642d2512c7c ] || wgsl_echec "tout.cl : la traduction a change"
+./build/clair tests/wgsl/pareil.cl --glsl --check && ./build/clair tests/wgsl/pareil.cl --wgsl --check || wgsl_echec pareil.cl
+for f in demi tables constantes; do ./build/clair tests/glsl/$f.cl --wgsl -o build/wgsl_test/$f.js || wgsl_echec "$f.cl ne se traduit pas"; done
+grep -q 'const POIDS_ = array<f32, 4>(0.1, 0.9, 2.0, -3.5);' build/wgsl_test/constantes.js || wgsl_echec "constantes.cl : les tables"
+grep -q 'fn lit_v2(l: f32) -> vec3f' build/wgsl_test/tables.js || wgsl_echec "tables.cl : la table de la page lue par la fonction"
+(cd exemples/atmosphere && ../../build/clair atmosphere.cl --glsl -o ../../build/wgsl_test/atmosphere_gl.js &&
+    ../../build/clair atmosphere.cl --wgsl -o ../../build/wgsl_test/atmosphere_gpu.js) || wgsl_echec "exemples/atmosphere"
+for f in atmosphere_gl.js atmosphere_gpu.js; do      # ceux que la page charge sont a jour avec atmosphere.cl
+    cmp -s build/wgsl_test/$f exemples/atmosphere/$f || wgsl_echec "exemples/atmosphere/$f n'est pas a jour : clair atmosphere.cl --glsl/--wgsl"
+done
+for f in tests/wgsl/erreurs/*.cl; do
+    if ./build/clair "$f" --wgsl --check 2> build/wgsl_test/erreur.txt || ! cmp -s build/wgsl_test/erreur.txt "${f%.cl}.attendu"; then
+        cat build/wgsl_test/erreur.txt >&2
+        wgsl_echec "$(basename "$f") : pas le bon message"
+    fi
+done
+if ./build/clair tests/wgsl/nom.cl --wgsl -o build/wgsl_test/nom.js 2> build/wgsl_test/erreur.txt || ! cmp -s build/wgsl_test/erreur.txt tests/wgsl/nom.attendu; then
+    wgsl_echec "nom.cl : pas le bon message"
+fi
+if ./build/clair tests/glsl/erreurs/compute.cl -o build/wgsl_test/non 2> build/wgsl_test/erreur.txt || ! grep -q -- '--wgsl' build/wgsl_test/erreur.txt; then
+    wgsl_echec "un @compute compile en C"
+fi
+wgsl_node=""
+if command -v node > /dev/null 2>&1; then
+    node tests/wgsl/remplis.js build/wgsl_test/tout.js > build/wgsl_test/remplis.txt 2>&1 || { cat build/wgsl_test/remplis.txt >&2; wgsl_echec remplis.js; }
+    wgsl_node=", remplis() met chaque uniform a sa place (node)"
+fi
+printf '%s\n' "wgsl : OK -> V0.92, les memes fichiers en WGSL (couleurs, module, point), demi et les tables, toutes les textures, matrices, out, @compute et buffer[...], l atmosphere, erreurs avec leur ligne$wgsl_node"
+
 # V0.88 : a if c else b partout, et des modules pour une page web
 rm -rf build/v088_test && mkdir -p build/v088_test
 ./build/clair tests/choix.cl -o build/v088_test/choix > /dev/null

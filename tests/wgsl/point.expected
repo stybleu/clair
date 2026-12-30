@@ -1,0 +1,19 @@
+diagnostic(off, derivative_uniformity);
+
+var<private> gl_FragCoord: vec4f;
+var<private> gl_FrontFacing: bool;
+
+fn grain(k: f32) -> f32 {
+    return fract(sin(dot(gl_FragCoord.xy, vec2f(12.9898, 78.233))) * k);
+}
+
+fn trame() -> f32 {
+    return select(0.5, grain(43758.5), gl_FrontFacing);
+}
+
+@fragment
+fn f(@location(0) q: vec2f, @builtin(position) clair_position: vec4f, @builtin(front_facing) clair_front_facing: bool) -> @location(0) vec4f {
+    gl_FragCoord = clair_position;
+    gl_FrontFacing = clair_front_facing;
+    return vec4f(q * trame(), 0.0, 1.0);
+}

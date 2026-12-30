@@ -1,0 +1,1 @@
+shader error: 'xs': buffer[...] is for a @compute function (WebGPU) (line 2)
