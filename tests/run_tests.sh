@@ -1665,6 +1665,7 @@ if [ $lieur = oui ] && command -v node > /dev/null 2>&1; then
     ./build/clair tests/module/calculs.cl --module -o build/v088_test/calculs.js
     node tests/module/essai.js "$PWD/build/v088_test/calculs.js" 2>&1 | cmp - tests/module/essai.expected || { printf '%s\n' 'module : ECHEC (calculs.cl dans node)' >&2; exit 1; }
     printf '%s\n' 'module : OK -> V0.88, @export et --module : nombres, bool, zones de memoire, listes, textes, print dans la console, memoire qui grandit et se rend, erreur avec sa ligne'
+    bash tests/module/simd.sh
 else
     printf '%s\n' 'module : pas teste (il faut lld et node)'
 fi

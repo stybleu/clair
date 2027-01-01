@@ -15,7 +15,8 @@
  * module_build compiles the C written by codegen_c_file into WebAssembly, and writes the .js or the .wasm.
  */
 extern int module_mode;
+typedef enum { MODULE_SIMD_AUTO, MODULE_SIMD_ON, MODULE_SIMD_OFF } ModuleSimd;
 int module_prepare(AstNode *program);                         /* before the semantic pass ; 0 after an error */
 int module_check(void);                                       /* after it: the types a page can give */
-int module_build(const char *cpath, const char *output);      /* 0: done, as run_clang */
+int module_build(const char *cpath, const char *output, ModuleSimd simd); /* 0: done, as run_clang */
 #endif

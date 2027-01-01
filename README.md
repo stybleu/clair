@@ -70,6 +70,7 @@ Le retour à l'emplacement initial reste à fiabiliser.
 ## Fonctionnalités
 
 - Calculs pour une page web : `@export` et `clair calculs.cl --module -o calculs.js`, sans écrire de C ni de script ; `a if c else b` partout ([documentation](docs/README_V0.88.md))
+- Le [SIMD WebAssembly](docs/README_V0.94.md) est disponible sur demande avec `--module --simd`.
 - Images sur la carte graphique : des shaders écrits en Clair, traduits en GLSL pour WebGL 2, avec leurs erreurs dites avant ([documentation](docs/README_V0.87.md)) ; le même fichier en WGSL pour WebGPU, et `@compute` pour des calculs libres sur la carte graphique ([documentation](docs/README_V0.92.md))
 - Squelettes comme Python : `pass`, `def main { }`, parenthèses et `-> type` facultatifs, `return` seul, `else if` ([documentation](docs/README_V0.72.md))
 - Types devinés comme Python : `let x = 5`, `let p = Point(1.0, 2.0)`, `let xs = [1.0, 2.5]`, et le type rendu par une fonction sans `-> type`, même récursive, mutuelle ou méthode ; `let` reste nécessaire pour créer une variable ([documentation](docs/README_V0.73.md))
@@ -209,6 +210,7 @@ Le test SIMD V4 (assembleur NEON) est ignoré automatiquement hors ARM64.
 - [Clair V0.91](docs/README_V0.91.md) : les tables constantes, `table POIDS: float = [0.5, 1.0]`, dans les programmes, les pages et les shaders
 - [Clair V0.92](docs/README_V0.92.md) : les shaders en WGSL pour WebGPU, à côté de GLSL, sans changer le code Clair (`clair image.cl --wgsl -o shaders.js`) ; `@compute` et `buffer[float]` ; une page qui dessine la même atmosphère en WebGL 2 et en WebGPU (`exemples/atmosphere/`)
 - [Clair V0.93](docs/README_V0.93.md) : `textureGrad(carte, place, dx, dy)`, pour lire une texture avec ses propres pentes, en GLSL et en WGSL ; les deux V0.92 réunies
+- [Clair V0.94](docs/README_V0.94.md) ajoute les options `--simd`, `--no-simd` et `--simd-auto` aux modules WebAssembly. Le mode classique reste le choix par défaut.
 - [Clair V0.87](docs/README_V0.87.md) : des shaders écrits en Clair, traduits en GLSL pour la carte graphique (`@fragment`, `@vertex`, `vec3`, `clair image.cl --glsl -o shaders.js`)
 - [Clair V0.86](docs/README_V0.86.md) : `sort()` et `sorted()` jusqu'à 16 fois plus rapides sur les listes de nombres (tri par octets), `str(n)` plus rapide
 - [Clair V0.85](docs/README_V0.85.md) : `w.pixels()` dessine une image entière de couleurs d'un coup (`matrix[u32]`, `0xRRGGBB`, chaque case un carré net), dans Chrome comme avec SDL3 ; premier essai de sable et d'eau, l'étape 1 du « Powder Toy » de Clair (`exemples/sable/sable.cl`)

@@ -4,7 +4,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -124,13 +123,10 @@ static void module_name(const char *output, char *name, size_t size) {
     name[n] = '\0';
 }
 
-static int write_js(const char *wasm, const char *output) {
-    FILE *in = fopen(wasm, "rb"), *out = in ? fopen(output, "w") : NULL;
-    if (!out) { fprintf(stderr, "clair: cannot write %s\n", output); if (in) fclose(in); return 1; }
-    char name[128];
-    module_name(output, name, sizeof(name));
-    fprintf(out, "/* Module de calcul ecrit par Clair (clair --module) : ne pas modifier a la main. const m = await %s.ouvre() ; m.nom(...) */\n"
-                 "const %s = (() => {\n  const wasm = \"", name, name);
+static int wanted_pages(FILE *f);
+
+static void write_base64(FILE *in, FILE *out) {
+    fputc('"', out);
     static const char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     unsigned char b[3];
     size_t n;
@@ -140,11 +136,64 @@ static int write_js(const char *wasm, const char *output) {
                       n > 2 ? digits[b[2] & 63] : '=', '\0' };
         fputs(q, out);
     }
-    fputs("\";\n", out);
-    fputs(
+    fputc('"', out);
+}
+
+/* Avoid embedding the same binary twice when no loop was vectorized. */
+static int same_wasm(FILE *a, FILE *b) {
+    unsigned char x[4096], y[4096];
+    size_t n;
+    int same;
+    do {
+        n = fread(x, 1, sizeof(x), a);
+        same = n == fread(y, 1, sizeof(y), b) && !memcmp(x, y, n);
+    } while (same && n == sizeof(x));
+    same = same && !ferror(a) && !ferror(b);
+    rewind(a);
+    rewind(b);
+    return same;
+}
+
+static int write_js(const char *output, const char *scalar_path, const char *simd_path) {
+    FILE *scalar = scalar_path ? fopen(scalar_path, "rb") : NULL;
+    FILE *simd = simd_path ? fopen(simd_path, "rb") : NULL;
+    FILE *out = NULL;
+    int ok = 0;
+    if ((scalar_path && !scalar) || (simd_path && !simd)) goto done;
+    if (scalar && simd && same_wasm(scalar, simd)) {
+        fclose(simd);
+        simd = NULL;
+    }
+    out = fopen(output, "w");
+    if (!out) goto done;
+    char name[128];
+    module_name(output, name, sizeof(name));
+    fprintf(out, "/* Module de calcul ecrit par Clair (clair --module) : ne pas modifier a la main. const m = await %s.ouvre() ; m.nom(...) */\n"
+                 "const %s = (() => {\n", name, name);
+    /* Workers can copy just wasm and ouvre.toString(). Select before ouvre
+       and inline a memory size that covers either variant. */
+    int pages = scalar ? wanted_pages(scalar) : 0;
+    if (simd) {
+        int n = wanted_pages(simd);
+        if (n > pages) pages = n;
+    }
+    if (scalar && simd) {
+        fputs("  // (module (func (result v128) i32.const 0 i8x16.splat))\n"
+              "  const simd = typeof WebAssembly === 'object' && typeof WebAssembly.validate === 'function' &&\n"
+              "    WebAssembly.validate(new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,96,0,1,123,3,2,1,0,10,8,1,6,0,65,0,253,15,11]));\n"
+              "  const wasm = simd ? ", out);
+        write_base64(simd, out);
+        fputs(" : ", out);
+        write_base64(scalar, out);
+    } else {
+        fprintf(out, "  const simd = %s;\n  const wasm = ", simd ? "true" : "false");
+        write_base64(simd ? simd : scalar, out);
+    }
+    fprintf(out, ";\n"
         "  /* options : memoire (une WebAssembly.Memory a partager), ecris(texte, erreur) (sinon la console), stop(code) */\n"
         "  const ouvre = async (options = {}) => {\n"
-        "    const memory = options.memoire || new WebAssembly.Memory({ initial: PAGES }), octets = () => new Uint8Array(memory.buffer);\n"
+        "    const memory = options.memoire || new WebAssembly.Memory({ initial: %d }), octets = () => new Uint8Array(memory.buffer);\n", pages + 16);
+    fputs(
         "    let ligne = ['', ''];\n"
         "    const ecris = options.ecris || ((t, e) => { ligne[e] += t; const l = ligne[e].split('\\n'); ligne[e] = l.pop(); for (const x of l) console[e ? 'error' : 'log'](x); });\n"
         "    const nombre = (x, p, k) => {\n"
@@ -164,22 +213,24 @@ static int write_js(const char *wasm, const char *output) {
         "    const zone = (n, T = Float64Array) => { const a = X.prends(Math.max(1, n) * T.BYTES_PER_ELEMENT); if (!a) throw new Error('Clair : plus de memoire'); return { adresse: a, vue: () => new T(memory.buffer, a, n), rends: () => X.rends(a), valueOf: () => a }; };\n"
         "    return { ...X, memoire: memory, zone };\n"
         "  };\n"
-        "  return { wasm, ouvre };\n"
+        "  return { wasm, ouvre, simd };\n"
         "})();\n"
         "if (typeof module === 'object' && module.exports) module.exports = ", out);
     fprintf(out, "%s;\n", name);
-    int ok = !ferror(in) && !ferror(out);
-    fclose(in);
-    return fclose(out) == 0 && ok ? 0 : 1;
+    ok = (!scalar || !ferror(scalar)) && (!simd || !ferror(simd)) && !ferror(out);
+done:
+    if (scalar) fclose(scalar);
+    if (simd) fclose(simd);
+    if (out && fclose(out) != 0) ok = 0;
+    if (!ok) fprintf(stderr, "clair: cannot write %s\n", output);
+    return !ok;
 }
 
 /* the pages of 64 KB the module asks for at least: read in its import section */
-static int wanted_pages(const char *wasm) {
-    FILE *f = fopen(wasm, "rb");
-    if (!f) return 32;
+static int wanted_pages(FILE *f) {
     unsigned char b[65536];
     size_t n = fread(b, 1, sizeof(b), f), p = 8;
-    fclose(f);
+    rewind(f);
     int pages = 32;
 #define LEB(v) do { unsigned s_ = 0; v = 0; while (p < n) { unsigned c_ = b[p++]; v |= (c_ & 127) << s_; s_ += 7; if (!(c_ & 128)) break; } } while (0)
     while (p < n) {
@@ -225,15 +276,28 @@ static int has_tools(void) {
     return 0;
 }
 
-int module_build(const char *cpath, const char *output) {
+static int compile_wasm(const char *cpath, char *dir, const char *wasm, int simd) {
+    char *const args[] = {
+        "clang", "--target=wasm32", "-O3", "-mbulk-memory", simd ? "-msimd128" : "-mno-simd128",
+        "-std=c11", "-fwrapv", "-ffp-contract=off", "-fno-math-errno",
+        "-ffunction-sections", "-fno-builtin-printf", "-fno-builtin-strlen", "-fno-builtin-wcslen", "-nostdlib", "-w", "-I", dir, "-Dmain=clair_program_main",
+        "-Wl,--no-entry", "-Wl,--gc-sections", "-Wl,--import-memory", "-Wl,-z,stack-size=131072", "-Wl,--stack-first",
+        "-Wl,--strip-all", (char *)cpath, "-o", (char *)wasm, NULL };
+    int rc = run(args);
+    if (rc) fprintf(stderr, "clair: this module could not be compiled: it uses something a page does not have yet (files, threads, a window...)\n");
+    return rc;
+}
+
+int module_build(const char *cpath, const char *output, ModuleSimd simd) {
     if (!has_tools()) return 1;
     static const char *const HEADERS[] = { "inttypes.h", "math.h", "stdio.h", "stdlib.h", "string.h", "errno.h", "limits.h", NULL };
     size_t size = strlen(output) + 64;
-    char *dir = malloc(size), *path = malloc(size), *wasm = malloc(size);
-    if (!dir || !path || !wasm) { fprintf(stderr, "clair: out of memory\n"); return 1; }
-    snprintf(dir, size, "%s.entetes", output);
-    (void)mkdir(dir, 0755);
-    int rc = 0;
+    char *dir = malloc(size), *path = malloc(size), *scalar = malloc(size), *vector = malloc(size);
+    int rc = 1;
+    if (!dir || !path || !scalar || !vector) { fprintf(stderr, "clair: out of memory\n"); goto done; }
+    snprintf(dir, size, "%s.entetes.XXXXXX", output);
+    if (!mkdtemp(dir)) { perror("clair: cannot create module directory"); goto done; }
+    rc = 0;
     for (size_t i = 0; HEADERS[i] && !rc; i++) {
         snprintf(path, size, "%s/%s", dir, HEADERS[i]);
         FILE *f = fopen(path, "w");
@@ -249,43 +313,22 @@ int module_build(const char *cpath, const char *output) {
     } else rc = 1;
     f = rc ? NULL : fopen(cpath, "a");
     if (f) { write_doors(f); fclose(f); } else rc = 1;
-    int js = !ends(output, ".wasm");
-    snprintf(wasm, size, js ? "%s.wasm" : "%s", output);
-    if (!rc) {
-        char include[8] = "-I";
-        char *const args[] = {
-            "clang", "--target=wasm32", "-O3", "-mbulk-memory", "-std=c11", "-fwrapv", "-ffp-contract=off", "-fno-math-errno",
-            "-ffunction-sections", "-fno-builtin-printf", "-fno-builtin-strlen", "-fno-builtin-wcslen", "-nostdlib", "-w", include, dir, "-Dmain=clair_program_main",
-            "-Wl,--no-entry", "-Wl,--gc-sections", "-Wl,--import-memory", "-Wl,-z,stack-size=131072", "-Wl,--stack-first",
-            "-Wl,--strip-all", (char *)cpath, "-o", wasm, NULL };
-        rc = run(args);
-        if (rc) fprintf(stderr, "clair: this module could not be compiled: it uses something a page does not have yet (files, threads, a window...)\n");
-    }
-    if (!rc && js) {
-        rc = write_js(wasm, output);
-        /* the pages it wants, in the .js */
-        char text[16];
-        snprintf(text, sizeof(text), "%d", wanted_pages(wasm) + 16);
-        f = rc ? NULL : fopen(output, "r+");
-        if (f) {
-            fseek(f, 0, SEEK_END);
-            long n = ftell(f);
-            char *all = malloc((size_t)n + 1);
-            rewind(f);
-            if (all && fread(all, 1, (size_t)n, f) == (size_t)n) {
-                all[n] = '\0';
-                char *at = strstr(all, "initial: PAGES");
-                if (at) { memset(at + 9, ' ', 5); memcpy(at + 9, text, strlen(text)); rewind(f); fwrite(all, 1, (size_t)n, f); }
-            }
-            free(all);
-            fclose(f);
-        }
-        remove(wasm);
+    if (!rc && ends(output, ".wasm")) {
+        rc = compile_wasm(cpath, dir, output, simd == MODULE_SIMD_ON);
+    } else if (!rc) {
+        snprintf(scalar, size, "%s/scalar.wasm", dir);
+        snprintf(vector, size, "%s/simd.wasm", dir);
+        if (simd != MODULE_SIMD_ON) rc = compile_wasm(cpath, dir, scalar, 0);
+        if (!rc && simd != MODULE_SIMD_OFF) rc = compile_wasm(cpath, dir, vector, 1);
+        if (!rc) rc = write_js(output, simd == MODULE_SIMD_ON ? NULL : scalar, simd == MODULE_SIMD_OFF ? NULL : vector);
+        remove(scalar);
+        remove(vector);
     }
     for (size_t i = 0; HEADERS[i]; i++) { snprintf(path, size, "%s/%s", dir, HEADERS[i]); remove(path); }
     snprintf(path, size, "%s/clair_module_rt.h", dir);
     remove(path);
     rmdir(dir);
-    free(dir); free(path); free(wasm);
+done:
+    free(dir); free(path); free(scalar); free(vector);
     return rc;
 }
