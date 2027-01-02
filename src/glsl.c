@@ -9,6 +9,7 @@
 #include <sys/stat.h>
 
 int glsl_mode = 0;
+int glsl_opt, glsl_mediump, glsl_report;
 int glsl_wgsl = 0;                        /* V0.92: 1: the same shaders, written in WGSL for WebGPU */
 
 /* ---------- Types ---------- */
@@ -188,6 +189,7 @@ typedef struct {
 typedef struct {
     const AstNode *fn;
     Type result;
+    char *source;        /* only for deduplication in optimized GLSL bundles */
     int state;           /* 0: not written, 1: being written, 2: written */
 } Fun;
 
@@ -1129,6 +1131,84 @@ static Expr builtin_wgsl(const char *name, const char *sig, Expr *a, size_t coun
     return join(name, a, count, t);
 }
 
+/* V0.95: optimize one expression at a time. Never move a calculation out of
+   a loop, across an assignment, or out of a conditional arm. */
+static struct { size_t shared, selects, medium; } optimizations;
+
+static int is_call(const AstNode *n, const char *name) {
+    return n->kind == AST_CALL && n->text && !strcmp(n->text, name);
+}
+
+/* No user calls (in particular out parameters), short circuit, derivative,
+   texture lookup or conditional evaluation anywhere in the expression. */
+static int pure_math(const AstNode *n) {
+    switch (n->kind) {
+        case AST_INTEGER: case AST_FLOAT: case AST_BOOL: case AST_IDENTIFIER: return 1;
+        case AST_MEMBER: case AST_UNARY: case AST_INDEX: break;
+        case AST_BINARY:
+            if (!strcmp(n->text, "and") || !strcmp(n->text, "or")) return 0;
+            break;
+        case AST_CALL: {
+            Type t;
+            if (!n->text || find_fun(n->text) || is_call(n, "discard") ||
+                is_call(n, "dFdx") || is_call(n, "dFdy") || is_call(n, "fwidth") ||
+                is_call(n, "texelFetch") || !strncmp(n->text, "texture", 7) ||
+                (!is_builtin(n->text) && !read_type(n->text, strlen(n->text), &t))) return 0;
+            break;
+        }
+        default: return 0;
+    }
+    for (size_t i = 0; i < n->child_count; i++)
+        if (!pure_math(n->children[i])) return 0;
+    return 1;
+}
+
+/* Boolean mix is a selection, not interpolation. Both operands will be
+   evaluated, so allow only cheap reads and constants, never e.g. a division. */
+static int cheap_value(const AstNode *n) {
+    switch (n->kind) {
+        case AST_IDENTIFIER: case AST_FLOAT: case AST_INTEGER: return 1;
+        case AST_MEMBER: case AST_UNARY: return cheap_value(n->children[0]);
+        case AST_CALL: {
+            Type t;
+            if (!n->text || find_fun(n->text) || !read_type(n->text, strlen(n->text), &t) ||
+                !is_floats(t) || n->child_count > 4) return 0;
+            for (size_t i = 0; i < n->child_count; i++)
+                if (!cheap_value(n->children[i])) return 0;
+            return 1;
+        }
+        default: return 0;
+    }
+}
+
+static int same_expr(const AstNode *a, const AstNode *b) {
+    if (a->kind != b->kind || a->child_count != b->child_count || a->unit || b->unit) return 0;
+    if ((a->text == NULL) != (b->text == NULL) || (a->text && strcmp(a->text, b->text))) return 0;
+    for (size_t i = 0; i < a->child_count; i++)
+        if (!same_expr(a->children[i], b->children[i])) return 0;
+    return 1;
+}
+
+/* Bound compile time and register pressure: at most one temporary per
+   statement. Compare trees, not printed substrings or pointer identity. */
+typedef struct { const AstNode *calls[64]; size_t count; } Candidates;
+static const AstNode *repeated_call(const AstNode *n, Candidates *seen) {
+    if (n->kind == AST_CALL && is_builtin(n->text)) {
+        for (size_t i = 0; i < seen->count; i++)
+            if (same_expr(seen->calls[i], n)) return n;
+        if (seen->count < sizeof(seen->calls) / sizeof(*seen->calls)) seen->calls[seen->count++] = n;
+    }
+    for (size_t i = 0; i < n->child_count; i++) {
+        const AstNode *found = repeated_call(n->children[i], seen);
+        if (found) return found;
+    }
+    return NULL;
+}
+
+static const AstNode *shared_call;
+static char shared_name[48];
+static Type shared_type;
+
 static Expr call(const AstNode *n) {
     const char *name = n->text ? n->text : "";
     size_t count = n->child_count;
@@ -1147,6 +1227,20 @@ static Expr call(const AstNode *n) {
                 Type t = a.t;
                 free(c.s); free(a.s); free(b.s);
                 return made(&out, t, P_ATOM);
+            }
+            if (glsl_opt && !failed && is_floats(a.t) && pure_math(n->children[0]) &&
+                cheap_value(n->children[1]) && cheap_value(n->children[2])) {
+                put(&out, "mix(");
+                put(&out, b.s);
+                put(&out, ", ");
+                put(&out, a.s);
+                put(&out, ", ");
+                if (a.t.n > 1) putf(&out, "bvec%d(", a.t.n);
+                put(&out, c.s);
+                put(&out, a.t.n > 1 ? "))" : ")");
+                optimizations.selects++;
+                free(c.s); free(a.s); free(b.s);
+                return made(&out, a.t, P_ATOM);
             }
             put_expr(&out, &c, P_OR);
             put(&out, " ? ");
@@ -1211,6 +1305,10 @@ static Expr call(const AstNode *n) {
 static Expr expression(const AstNode *n) {
     Buf b = { 0 };
     if (failed) return nothing();
+    if (shared_call && same_expr(n, shared_call)) {
+        put(&b, shared_name);
+        return made(&b, shared_type, P_ATOM);
+    }
     if (n->line) now_line = n->line;
     if (n->unit && n->unit[0] && strcmp(n->unit, "1") != 0) { oops("units ([m], [s]) are not checked in a shader: leave them out"); return nothing(); }
     switch (n->kind) {
@@ -1280,6 +1378,34 @@ static int assigned(const AstNode *n, const char *name) {
     return 0;
 }
 
+/* Keep mediump out of control flow and address arithmetic. A candidate is
+   an inferred, immutable fragment-local scalar used only as mix's weight. */
+static int mix_uses(const AstNode *n, const char *name, int weight, int *found) {
+    if (n->kind == AST_IDENTIFIER && !strcmp(n->text, name)) {
+        *found = 1;
+        return weight;
+    }
+    for (size_t i = 0; i < n->child_count; i++)
+        if (!mix_uses(n->children[i], name, i == 2 && is_call(n, "mix"), found)) return 0;
+    return 1;
+}
+
+static int blend_weight(const AstNode *n, Type t) {
+    if (!glsl_mediump || root_kind != 'f' || n->type_name || !same(t, ty(T_FLOAT, 1))) return 0;
+    const AstNode *v = n->children[0];
+    if (v->child_count != 3 || (!is_call(v, "smoothstep") && !is_call(v, "clamp"))) return 0;
+    if (is_call(v, "clamp")) {
+        for (size_t i = 1; i <= 2; i++) {
+            const AstNode *bound = v->children[i];
+            if ((bound->kind != AST_FLOAT && bound->kind != AST_INTEGER) ||
+                strtod(bound->text, NULL) != (double)(i - 1)) return 0;
+        }
+    }
+    int found = 0;
+    const AstNode *body = in_fun->fn->children[in_fun->fn->child_count - 1];
+    return !assigned(body, n->text) && mix_uses(body, n->text, 0, &found) && found;
+}
+
 /* the value e going into a place of type t */
 static void fit(Expr *e, Type t, const char *what, const char *name) {
     if (failed) return;
@@ -1296,7 +1422,10 @@ static void put_assign(Buf *b, int depth, const char *target, Type t, const AstN
     indent(b, depth);
     put(b, target);
     if (value->kind == AST_BINARY && strlen(value->text) == 1 && strchr("+-*/", value->text[0])) {
+        /* The complete expression above already counted these selections. */
+        size_t selects = optimizations.selects;
         Expr left = expression(value->children[0]), right = expression(value->children[1]);
+        optimizations.selects = selects;
         Type rt = right.t;
         int simple = !failed && strcmp(left.s, target) == 0 && !(value->text[0] == '*' && (rt.base == T_MAT || t.base == T_MAT)) &&
                      !(glsl_wgsl && t.base == T_MAT);         /* V0.92: m = m / 2.0 is written out in WGSL */
@@ -1510,6 +1639,10 @@ static void statement(Buf *b, const AstNode *n, int depth, int last) {
             }
             if (!failed && (t.base == T_SAMPLER || t.base == T_VOID || t.base == T_NONE || t.count)) oops("a variable cannot hold %s", type_text(t));
             if (!failed && find_fun(n->text) && !glsl_is_shader(find_fun(n->text)->fn)) oops("'%s' is already a function", n->text);
+            if (!failed && blend_weight(n, t)) {
+                t.half = 1;
+                optimizations.medium++;
+            }
             if (!failed && add_var(n->text, t, WAY_IN, 0)) {
                 indent(b, depth);
                 if (glsl_wgsl) {                        /* V0.92: let when it never changes, var otherwise */
@@ -1631,10 +1764,35 @@ static void statement(Buf *b, const AstNode *n, int depth, int last) {
     }
 }
 
+static void share_calculation(Buf *b, const AstNode *n, int depth) {
+    if ((n->kind != AST_LET && n->kind != AST_RETURN && n->kind != AST_ASSIGN) ||
+        !n->child_count || !pure_math(n->children[0])) return;
+    Candidates seen = { 0 };
+    const AstNode *v = repeated_call(n->children[0], &seen);
+    if (!v) return;
+    Expr e = expression(v);
+    if (!failed && is_floats(e.t) && !e.t.half) {
+        do {
+            snprintf(shared_name, sizeof(shared_name), "clair_calc_%d", ++counter);
+        } while (names_it(in_fun->fn, shared_name));
+        indent(b, depth);
+        putf(b, "%s %s = ", type_glsl(e.t), shared_name);
+        put(b, e.s);
+        put(b, ";\n");
+        shared_call = v;
+        shared_type = e.t;
+        optimizations.shared++;
+    }
+    free(e.s);
+}
+
 static void block(Buf *b, const AstNode *n, int depth) {
     size_t scope = var_count;
-    for (size_t i = 0; i < n->child_count && !failed; i++)
+    for (size_t i = 0; i < n->child_count && !failed; i++) {
+        if (glsl_opt) share_calculation(b, n->children[i], depth);
         statement(b, n->children[i], depth, shader_kind && depth == 1 && i + 1 == n->child_count);
+        shared_call = NULL;
+    }
     var_count = scope;
 }
 
@@ -2236,6 +2394,63 @@ static const char *const FILL_JS =
     "    return octets;\n"
     "  }\n";
 
+/* Count tokens in the emitted source, including the helpers actually reachable
+   from this entry point. These are review thresholds, not hardware limits. */
+static void report_shader(const char *name, const char *source) {
+    size_t branches = 0, loops = 0, textures = 0;
+    const char *s = source;
+    while (*s) {
+        if (*s == '?') branches++;
+        if (!isalpha((unsigned char)*s) && *s != '_') { s++; continue; }
+        const char *word = s;
+        while (isalnum((unsigned char)*s) || *s == '_') s++;
+        size_t len = (size_t)(s - word);
+#define TOKEN(x) (len == sizeof(x) - 1 && !memcmp(word, x, len))
+        if (TOKEN("if")) branches++;
+        if (TOKEN("for") || TOKEN("while")) loops++;
+        if (*s == '(' && (TOKEN("texture") || TOKEN("textureLod") || TOKEN("textureGrad") || TOKEN("texelFetch"))) textures++;
+#undef TOKEN
+    }
+    size_t bytes = (size_t)(s - source);
+    int heavy = bytes >= 16384 || branches >= 32 || loops >= 8 || textures >= 16;
+    fprintf(stderr, "GLSL %s%s bytes=%zu branches=%zu loops=%zu textures=%zu shared=%zu selects=%zu mediump_auto=%zu\n",
+            heavy ? "warning " : "", name, bytes, branches, loops, textures,
+            optimizations.shared, optimizations.selects, optimizations.medium);
+}
+
+/* No synchronous status query during parallel compilation. The cache owns
+   the shaders, not the programs. A restored context invalidates old handles. */
+static const char GLSL_CACHE[] =
+    "  const contexts = new WeakMap();\n"
+    "  function compileGL(gl, stage, source) {\n"
+    "    let stages = contexts.get(gl);\n"
+    "    if (!stages) {\n"
+    "      contexts.set(gl, stages = new Map());\n"
+    "      stages.lost = () => contexts.delete(gl);\n"
+    "      gl.canvas.addEventListener('webglcontextlost', stages.lost, { once: true });\n"
+    "    }\n"
+    "    let shaders = stages.get(stage);\n"
+    "    if (!shaders) stages.set(stage, shaders = new Map());\n"
+    "    const old = shaders.get(source);\n"
+    "    if (old) return old;\n"
+    "    const shader = gl.createShader(stage);\n"
+    "    if (!shader) throw new Error('WebGL: createShader failed');\n"
+    "    gl.shaderSource(shader, source);\n"
+    "    gl.compileShader(shader);\n"
+    "    shaders.set(source, shader);\n"
+    "    return shader;\n"
+    "  }\n"
+    "  compileGL.clear = gl => {\n"
+    "    const stages = contexts.get(gl);\n"
+    "    if (!stages) return;\n"
+    "    gl.canvas.removeEventListener('webglcontextlost', stages.lost);\n"
+    "    for (const shaders of stages.values())\n"
+    "      for (const shader of shaders.values()) gl.deleteShader(shader);\n"
+    "    contexts.delete(gl);\n"
+    "  };\n"
+    "  return compileGL;\n"
+    "})() });\n";
+
 int glsl_file(AstNode *program, const char *input, const char *output) {
     prog = program;
     failed = 0;
@@ -2278,7 +2493,8 @@ int glsl_file(AstNode *program, const char *input, const char *output) {
     int one = output && (ends(output, ".glsl") || ends(output, ".frag") || ends(output, ".vert"));
     if (glsl_wgsl && one) { now_line = 0; oops("%s is a file of GLSL: a shader in WGSL goes in a .wgsl file, or a .js", output); }
     if (glsl_wgsl) one = output && ends(output, ".wgsl");
-    Buf all = { 0 }, where = { 0 };
+    Buf all = { 0 }, where = { 0 }, aliases = { 0 };
+    size_t duplicates = 0;
     places = glsl_wgsl && js ? &where : NULL;
     if (!failed && one && shaders > 1) { now_line = 0; oops("%s holds one shader, and %s has %zu: give a name in .js, or a folder", output, input, shaders); }
     char object[256] = "";
@@ -2295,6 +2511,7 @@ int glsl_file(AstNode *program, const char *input, const char *output) {
             size_t used = strlen(object);
             if (used + 1 < sizeof(object)) { object[used] = x[0]; object[used + 1] = '\0'; }
         }
+        if (glsl_opt && strlen(name) - 3 >= sizeof(object)) oops("JavaScript file name too long for --glsl-opt");
         put(&all, " = {\n");
     }
     for (size_t i = 0; i < fun_count && !failed; i++) {
@@ -2305,13 +2522,35 @@ int glsl_file(AstNode *program, const char *input, const char *output) {
             oops("'%s' is a name the .js keeps for itself (%s.places, %s.remplis): give the shader another one", funs[i].fn->text, object, object);
             break;
         }
+        memset(&optimizations, 0, sizeof(optimizations));
         char *text = glsl_wgsl ? write_shader_wgsl(&funs[i], kind) : write_shader(&funs[i], kind);
+        if (!failed && glsl_report) report_shader(funs[i].fn->text, text);
         if (!failed && js) {
             char name[104];
             glsl_name(funs[i].fn->text, name, sizeof(name));
-            putf(&all, "  %s: `", name);
-            put(&all, text);
-            put(&all, "`,\n");
+            if (glsl_opt && !strcmp(name, "compileGL")) {
+                now_line = funs[i].fn->line;
+                oops("compileGL is reserved by --glsl-opt in JavaScript");
+                free(text);
+                break;
+            }
+            size_t j = 0;
+            if (glsl_opt) {
+                for (; j < i; j++)
+                    if (funs[j].source && !strcmp(funs[j].source, text)) break;
+            }
+            if (glsl_opt && j < i) {
+                char first[104];
+                glsl_name(funs[j].fn->text, first, sizeof(first));
+                putf(&all, "  %s: null,\n", name);
+                putf(&aliases, "%s.%s = %s.%s;\n", object, name, object, first);
+                duplicates++;
+            } else {
+                putf(&all, "  %s: `", name);
+                put(&all, text);
+                put(&all, "`,\n");
+                if (glsl_opt) { funs[i].source = text; text = NULL; }
+            }
         } else if (!failed && one) put(&all, text);
         else if (!failed && output) {
             char path[1024];
@@ -2335,6 +2574,14 @@ int glsl_file(AstNode *program, const char *input, const char *output) {
         free(unused.s);
     }
     if (js) put(&all, "};\n");
+    if (js && glsl_opt && !failed) {
+        if (aliases.s) put(&all, aliases.s);
+        putf(&all, "Object.defineProperty(%s, \"compileGL\", { value: (() => {\n", object);
+        put(&all, GLSL_CACHE);
+        if (glsl_report) fprintf(stderr, "GLSL shaders=%zu unique=%zu\n", shaders, shaders - duplicates);
+    }
+    free(aliases.s);
+    for (size_t i = 0; i < fun_count; i++) free(funs[i].source);
     if (js && glsl_wgsl && where.s) {                   /* V0.92: for WebGPU, where each value goes */
         putf(&all, "\n/*\n * WebGPU: for each shader, its @group ; the @location of what comes in (entrees) and goes out (sorties) ;\n"
                    " * its uniforms in one buffer at @binding(0): [byte, type, number of elements] ; its textures: [binding of\n"

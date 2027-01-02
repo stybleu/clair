@@ -490,6 +490,9 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--check") == 0) check_only = 1;   /* V0.59: the errors, without compiling */
         else if (strcmp(argv[i], "--fma") == 0) allow_fma = 1;
         else if (strcmp(argv[i], "--glsl") == 0) glsl_mode = 1;     /* V0.87: the shaders, for the GPU */
+        else if (strcmp(argv[i], "--glsl-opt") == 0) glsl_opt = 1;
+        else if (strcmp(argv[i], "--glsl-mediump") == 0) glsl_mediump = 1;
+        else if (strcmp(argv[i], "--glsl-report") == 0) glsl_report = 1;
         else if (strcmp(argv[i], "--wgsl") == 0) glsl_mode = glsl_wgsl = 1;   /* V0.92: the same, for WebGPU */
         else if (strcmp(argv[i], "--module") == 0) module_mode = 1; /* V0.88: the @export functions, for a page */
         else if (strcmp(argv[i], "--simd") == 0 || strcmp(argv[i], "--no-simd") == 0 || strcmp(argv[i], "--simd-auto") == 0) {
@@ -505,6 +508,10 @@ int main(int argc, char **argv) {
         else if (!input && argv[i][0] != '-') input = argv[i];
         else { input = NULL; break; }
     }
+    if ((glsl_opt || glsl_mediump || glsl_report) && (!glsl_mode || glsl_wgsl || module_mode)) {
+        fprintf(stderr, "clair: --glsl-opt, --glsl-mediump and --glsl-report require --glsl alone as target\n");
+        return 2;
+    }
     if (simd_explicit && (!module_mode || glsl_mode)) {
         fprintf(stderr, "clair: --simd, --no-simd and --simd-auto are only for WebAssembly (--module)\n");
         return 2;
@@ -518,7 +525,7 @@ int main(int argc, char **argv) {
     if (!input || (!output && !check_only)) {
         fprintf(stderr, "usage: %s input.cl -o output [--sans-verif] [--fma] [--dce] [--ad] [--diagnostics] [--test]\n"
                         "       %s input.cl --check     (finds the errors without compiling)\n"
-                        "       %s input.cl --glsl -o shaders.js   (its @vertex and @fragment, in GLSL)\n"
+                        "       %s input.cl --glsl -o shaders.js [--glsl-opt] [--glsl-mediump] [--glsl-report]\n"
                         "       %s input.cl --wgsl -o shaders.js   (the same and its @compute, in WGSL for WebGPU)\n"
                         "       %s input.cl --module [--simd | --no-simd | --simd-auto] -o calculs.js (or .wasm)\n"
                         "          @export for a web page: scalar by default, --simd-auto selects SIMD in .js when supported\n"

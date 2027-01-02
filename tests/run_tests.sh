@@ -1565,6 +1565,7 @@ else
 fi
 
 # V0.87 : les shaders ecrits en Clair, traduits en GLSL
+bash tests/glsl/optim.sh
 rm -rf build/glsl_test && mkdir -p build/glsl_test
 ./build/clair tests/glsl/couleurs.cl --glsl -o build/glsl_test/couleurs.js
 cmp build/glsl_test/couleurs.js tests/glsl/couleurs.expected || { printf '%s\n' 'glsl : ECHEC (couleurs.cl)' >&2; exit 1; }
