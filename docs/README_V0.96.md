@@ -36,6 +36,12 @@ async function pressions(lots) {
 - Le second argument de la fonction de calcul est la liste facultative des objets transférables à rendre à la page. Pour un tableau dans la mémoire de Clair, copier les valeurs nécessaires avec `zone.vue().slice()` avant de transférer le tampon de la copie.
 - Une exception dans le worker ferme le groupe et rejette les tâches restantes. `groupe.fermer()` permet également d’interrompre les calculs. Le démarrage est limité à 30 secondes. Si les workers sont indisponibles, la page peut continuer avec `await calculs.ouvre()`.
 
+## Adapter le nombre de workers
+
+On peut commencer avec un seul worker. Si des tâches s’accumulent, `await groupe.ajouter(donnees)` en prépare un autre avec la même fonction et renvoie la nouvelle taille. Les calculs en cours continuent. Si la préparation échoue, les workers déjà disponibles restent utilisables. Il faut donner au nouveau worker les mêmes données initiales quand le calcul s’appuie sur une carte commune.
+
+`groupe.limiter(n)` règle le nombre de tâches simultanées entre 1 et `groupe.nombre`. Un worker supplémentaire reste en réserve jusqu’à ce que la page relève la limite. Quand la limite baisse, les tâches en cours se terminent normalement. Les workers sans travail attendent un message. Appeler `groupe.fermer()` pour libérer leur mémoire.
+
 ## Mesurer avant de choisir
 
 Comparer les mêmes données et vérifier les résultats avec le calcul direct. Mesurer séparément la préparation de l’équipe, le temps des lots et les pauses d’affichage. Chaque worker supplémentaire augmente la mémoire consommée. Sur mobile, répéter les mesures après quelques minutes pour tenir compte de la chauffe.

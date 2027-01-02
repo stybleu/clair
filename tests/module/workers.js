@@ -50,6 +50,30 @@ function preparer(m, hauteurs) {
   await assert.rejects(groupe.calculer(() => 1));
   const resultats = await Promise.all(Array.from({length: 20}, (_, k) => groupe.calculer(k)));
   resultats.forEach((v, k) => assert.deepEqual([...v], h.map(x => k*x*x*(3-2*x))));
+  assert.throws(() => groupe.limiter(0), RangeError);
+  assert.throws(() => groupe.limiter(3), RangeError);
+  groupe.limiter(1);
+  // One task already running while a third worker starts.
+  const enCours = groupe.calculer(5);
+  assert.equal(await groupe.ajouter(h), 3);
+  assert.equal(groupe.nombre, 3);
+  assert.equal((await enCours)[4], 5);
+  groupe.limiter(3);
+  await assert.rejects(groupe.ajouter(() => 1));
+  assert.equal(groupe.nombre, 3);
+  assert.equal((await groupe.calculer(4))[4], 4);
+  const compte = await calculs.equipe(1, () => {
+    let n = 0;
+    return () => ++n;
+  });
+  await compte.ajouter();
+  assert.deepEqual(await Promise.all([compte.calculer(), compte.calculer()]), [1, 2]);
+  compte.limiter(2);
+  assert.deepEqual(await Promise.all([compte.calculer(), compte.calculer()]), [3, 1]);
+  const ajout = compte.ajouter();
+  compte.fermer();
+  await assert.rejects(ajout, /fermée/);
+  assert.equal(urls.size, 0);
   const attente = Array.from({length: 10}, () => groupe.calculer(1));
   groupe.fermer();
   assert.ok((await Promise.allSettled(attente)).every(t => t.status === 'rejected'));
