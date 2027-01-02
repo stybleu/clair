@@ -37,5 +37,22 @@ done
 } > "$d/lourd.cl"
 ./build/clair "$d/lourd.cl" --glsl --glsl-report --check 2>"$d/stats"
 grep -q 'warning lourd .*textures=16' "$d/stats"
+# V0.97: early exits, declarations with side effects and output names.
+./build/clair tests/glsl/visibilite.cl --glsl --glsl-opt --glsl-report -o "$d/vis" 2>"$d/stats"
+grep -q 'GLSL masque .*textures=1 .*deferred=2 unused=1' "$d/stats"
+grep -q 'GLSL garde .*deferred=0 unused=0' "$d/stats"
+grep -q 'GLSL change .*deferred=0 unused=0' "$d/stats"
+grep -q 'GLSL abandon .*deferred=1 unused=0' "$d/stats"
+grep -q 'GLSL octaves .*deferred=2 unused=0' "$d/stats"
+awk '/continue;/ {c=1} /break;/ {b=1} /float q =/ && !c {exit 1} /float z =/ && !b {exit 1}' "$d/vis/octaves.frag"
+grep -Fq 'float effet = touche(u);' "$d/vis/garde.frag"
+grep -Fq 'couleur_ = vec4(couleur, 1.0);' "$d/vis/abandon.frag"
+awk '/return;/ {vu=1} /textureLod|clair_calc_/ && !vu {exit 1}' "$d/vis/masque.frag"
+./build/clair tests/glsl/visibilite.cl --glsl -o "$d/classique"
+grep -Fq 'vec4 absent = textureLod(' "$d/classique/masque.frag"
+printf '%s\n' '@fragment' 'def faux(p: vec2) -> vec4 {' '    let jamais = length(inconnu)' '    return vec4(0.0)' '}' >"$d/faux.cl"
+if ./build/clair "$d/faux.cl" --glsl --glsl-opt --check 2>"$d/erreur"; then exit 1; fi
+grep -q inconnu "$d/erreur"
 if command -v node >/dev/null; then node tests/glsl/cache.js "$d/optim.js"; fi
 echo 'GLSL_095=OK'
+echo 'GLSL_097=OK'

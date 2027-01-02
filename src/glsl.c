@@ -1133,7 +1133,7 @@ static Expr builtin_wgsl(const char *name, const char *sig, Expr *a, size_t coun
 
 /* V0.95: optimize one expression at a time. Never move a calculation out of
    a loop, across an assignment, or out of a conditional arm. */
-static struct { size_t shared, selects, medium; } optimizations;
+static struct { size_t shared, selects, medium, deferred, unused; } optimizations;
 
 static int is_call(const AstNode *n, const char *name) {
     return n->kind == AST_CALL && n->text && !strcmp(n->text, name);
@@ -1786,13 +1786,82 @@ static void share_calculation(Buf *b, const AstNode *n, int depth) {
     free(e.s);
 }
 
+/* V0.97: explicit-LOD reads have no implicit derivatives. Never move a
+   user call, a texture() or a derivative across divergent control flow. */
+static int independent_read(const AstNode *v) {
+    if (pure_math(v)) return 1;
+    if (!is_call(v, "texelFetch") && !is_call(v, "textureLod")) return 0;
+    if (find_fun(v->text)) return 0;
+    for (size_t i = 0; i < v->child_count; i++)
+        if (!pure_math(v->children[i])) return 0;
+    return 1;
+}
+
+static int mentioned(const AstNode *n, const char *name) {
+    if (n->text && !strcmp(n->text, name)) return 1;
+    for (size_t i = 0; i < n->child_count; i++)
+        if (n->children[i] && mentioned(n->children[i], name)) return 1;
+    return 0;
+}
+
+/* Return the index of a guard we can sink this definition past, or i
+   to leave it alone. Only cross independent, straight-line definitions. */
+static size_t after_guard(const AstNode *body, size_t i) {
+    const char *name = body->children[i]->text;
+    for (size_t j = i + 1; j < body->child_count && j - i <= 8; j++) {
+        const AstNode *n = body->children[j];
+        if (mentioned(n, name)) break;
+        if (n->kind == AST_LET && !mentioned(body->children[i]->children[0], n->text) &&
+            independent_read(n->children[0])) continue;
+        if (n->kind != AST_IF || n->child_count != 2 || !pure_math(n->children[0])) break;
+        const AstNode *arm = n->children[1];
+        if (!arm->child_count) break;
+        const AstNode *last = arm->children[arm->child_count - 1];
+        if (last->kind == AST_RETURN || last->kind == AST_BREAK || last->kind == AST_CONTINUE ||
+            (last->kind == AST_EXPR_STMT && is_call(last->children[0], "discard"))) return j;
+        break;
+    }
+    return i;
+}
+
 static void block(Buf *b, const AstNode *n, int depth) {
     size_t scope = var_count;
+    Buf pending = { 0 };
+    size_t flush = 0;
     for (size_t i = 0; i < n->child_count && !failed; i++) {
-        if (glsl_opt) share_calculation(b, n->children[i], depth);
-        statement(b, n->children[i], depth, shader_kind && depth == 1 && i + 1 == n->child_count);
+        const AstNode *s = n->children[i];
+        Buf *dest = b;
+        int unused = 0;
+        if (glsl_opt && s->kind == AST_LET && independent_read(s->children[0])) {
+            unused = 1;
+            for (size_t j = i + 1; j < n->child_count; j++) {
+                if (mentioned(n->children[j], s->text)) { unused = 0; break; }
+            }
+            if (!unused) {
+                size_t guard = after_guard(n, i);
+                if (guard != i) {
+                    dest = &pending;
+                    flush = guard;
+                    optimizations.deferred++;
+                }
+            }
+        }
+        /* Still check the initializer, name and type of unused declarations. */
+        size_t start = dest->n;
+        if (glsl_opt && !unused) share_calculation(dest, s, depth);
+        statement(dest, s, depth, shader_kind && depth == 1 && i + 1 == n->child_count);
         shared_call = NULL;
+        if (unused && !failed) {
+            dest->n = start;
+            dest->s[start] = 0;
+            optimizations.unused++;
+        }
+        if (pending.n && i == flush) {
+            put_n(b, pending.s, pending.n);
+            pending.n = 0;
+        }
     }
+    free(pending.s);
     var_count = scope;
 }
 
@@ -1989,9 +2058,7 @@ static char *write_shader(Fun *f, int kind) {
         if (!failed && gives && !is_number(f->result)) oops("a @fragment function gives back vec4, vec3, vec2 or float, not %s", type_text(f->result));
         snprintf(result_name, sizeof(result_name), "couleur");
         while (gives) {                                              /* a name the function does not use */
-            size_t i = 0;
-            while (i < params && strcmp(fn->children[i]->text, result_name) != 0) i++;
-            if (i == params && !find_fun(result_name)) break;
+            if (!names_it(fn, result_name) && !find_fun(result_name)) break;
             strcat(result_name, "_");
             if (strlen(result_name) > 90) break;
         }
@@ -2413,9 +2480,10 @@ static void report_shader(const char *name, const char *source) {
     }
     size_t bytes = (size_t)(s - source);
     int heavy = bytes >= 16384 || branches >= 32 || loops >= 8 || textures >= 16;
-    fprintf(stderr, "GLSL %s%s bytes=%zu branches=%zu loops=%zu textures=%zu shared=%zu selects=%zu mediump_auto=%zu\n",
+    fprintf(stderr, "GLSL %s%s bytes=%zu branches=%zu loops=%zu textures=%zu shared=%zu selects=%zu mediump_auto=%zu deferred=%zu unused=%zu\n",
             heavy ? "warning " : "", name, bytes, branches, loops, textures,
-            optimizations.shared, optimizations.selects, optimizations.medium);
+            optimizations.shared, optimizations.selects, optimizations.medium,
+            optimizations.deferred, optimizations.unused);
 }
 
 /* No synchronous status query during parallel compilation. The cache owns
