@@ -1,4 +1,4 @@
-# Essai Clair V0.96 — Calculs indépendants avec Web Workers
+# Clair V0.96 — Calculs indépendants avec Web Workers
 
 L’option expérimentale `--workers` ajoute une fonction `equipe` au module JavaScript généré. La page choisit le nombre de workers et fournit des tâches indépendantes. Les boucles Clair ordinaires gardent leur fonctionnement habituel.
 
