@@ -475,7 +475,7 @@ int main(int argc, char **argv) {
     int test_mode = 0;
     int check_only = 0;
     ModuleSimd simd = MODULE_SIMD_OFF;
-    int simd_explicit = 0;
+    int simd_explicit = 0, workers = 0;
     /* V0.83: clair alone: the console; clair -c "print(6 * 7)": these lines */
     if (argc == 1) return clair_console(argv[0]);
     if (argc == 3 && strcmp(argv[1], "-c") == 0) return clair_executer_code(argv[0], argv[2]);
@@ -494,6 +494,7 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--glsl-mediump") == 0) glsl_mediump = 1;
         else if (strcmp(argv[i], "--glsl-report") == 0) glsl_report = 1;
         else if (strcmp(argv[i], "--wgsl") == 0) glsl_mode = glsl_wgsl = 1;   /* V0.92: the same, for WebGPU */
+        else if (strcmp(argv[i], "--workers") == 0) workers = 1;
         else if (strcmp(argv[i], "--module") == 0) module_mode = 1; /* V0.88: the @export functions, for a page */
         else if (strcmp(argv[i], "--simd") == 0 || strcmp(argv[i], "--no-simd") == 0 || strcmp(argv[i], "--simd-auto") == 0) {
             ModuleSimd mode = strcmp(argv[i], "--simd") == 0 ? MODULE_SIMD_ON :
@@ -512,6 +513,11 @@ int main(int argc, char **argv) {
         fprintf(stderr, "clair: --glsl-opt, --glsl-mediump and --glsl-report require --glsl alone as target\n");
         return 2;
     }
+    if (workers && (!module_mode || glsl_mode ||
+                    (output && (strlen(output) < 3 || strcmp(output + strlen(output) - 3, ".js"))))) {
+        fprintf(stderr, "clair: --workers requires --module and a JavaScript output (.js)\n");
+        return 2;
+    }
     if (simd_explicit && (!module_mode || glsl_mode)) {
         fprintf(stderr, "clair: --simd, --no-simd and --simd-auto are only for WebAssembly (--module)\n");
         return 2;
@@ -528,6 +534,7 @@ int main(int argc, char **argv) {
                         "       %s input.cl --glsl -o shaders.js [--glsl-opt] [--glsl-mediump] [--glsl-report]\n"
                         "       %s input.cl --wgsl -o shaders.js   (the same and its @compute, in WGSL for WebGPU)\n"
                         "       %s input.cl --module [--simd | --no-simd | --simd-auto] -o calculs.js (or .wasm)\n"
+                        "          --workers adds a Web Worker pool to .js output\n"
                         "          @export for a web page: scalar by default, --simd-auto selects SIMD in .js when supported\n"
                         "       %s                      (the console: >>> let a = 6)\n"
                         "       %s -c \"print(6 * 7)\"    (runs these lines)\n"
@@ -661,7 +668,7 @@ int main(int argc, char **argv) {
         }
     }
 
-    int rc = module_mode ? module_build(cpath, output, simd) : run_clang(cpath, output);
+    int rc = module_mode ? module_build(cpath, output, simd, workers) : run_clang(cpath, output);
     if (module_mode) remove(cpath);        /* its C has the doors of the page: it is of no use elsewhere */
 
     free(cpath);

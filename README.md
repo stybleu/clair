@@ -72,6 +72,7 @@ Le retour à l'emplacement initial reste à fiabiliser.
 - Calculs pour une page web : `@export` et `clair calculs.cl --module -o calculs.js`, sans écrire de C ni de script ; `a if c else b` partout ([documentation](docs/README_V0.88.md))
 - Le [SIMD WebAssembly](docs/README_V0.94.md) est disponible sur demande avec `--module --simd`.
 - [Optimisations pour WebGL 2](docs/README_V0.95.md) avec `--glsl-opt`, `--glsl-mediump` et `--glsl-report`.
+- [Essai multicœur pour les pages web](docs/README_V0.96.md) avec `--module --workers`.
 - Images sur la carte graphique : des shaders écrits en Clair, traduits en GLSL pour WebGL 2, avec leurs erreurs dites avant ([documentation](docs/README_V0.87.md)) ; le même fichier en WGSL pour WebGPU, et `@compute` pour des calculs libres sur la carte graphique ([documentation](docs/README_V0.92.md))
 - Squelettes comme Python : `pass`, `def main { }`, parenthèses et `-> type` facultatifs, `return` seul, `else if` ([documentation](docs/README_V0.72.md))
 - Types devinés comme Python : `let x = 5`, `let p = Point(1.0, 2.0)`, `let xs = [1.0, 2.5]`, et le type rendu par une fonction sans `-> type`, même récursive, mutuelle ou méthode ; `let` reste nécessaire pour créer une variable ([documentation](docs/README_V0.73.md))

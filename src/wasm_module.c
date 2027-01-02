@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "wasm_module.h"
 #include "clair_module_runtime.h"
+#include "clair_workers.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -154,7 +155,7 @@ static int same_wasm(FILE *a, FILE *b) {
     return same;
 }
 
-static int write_js(const char *output, const char *scalar_path, const char *simd_path) {
+static int write_js(const char *output, const char *scalar_path, const char *simd_path, int workers) {
     FILE *scalar = scalar_path ? fopen(scalar_path, "rb") : NULL;
     FILE *simd = simd_path ? fopen(simd_path, "rb") : NULL;
     FILE *out = NULL;
@@ -207,13 +208,24 @@ static int write_js(const char *output, const char *scalar_path, const char *sim
         "    env.clair_page_write = (a, n, e) => ecris(new TextDecoder().decode(octets().slice(a, a + n)), e);\n"
         "    env.clair_page_stop = c => { if (options.stop) options.stop(c); throw new Error('Clair : le calcul s\\'est arrete (' + c + ')'); };\n"
         "    env.clair_page_number = (x, p, k, a) => { const t = nombre(x, p, k).slice(0, 399), o = octets(); for (let i = 0; i < t.length; i++) o[a + i] = t.charCodeAt(i); return t.length; };\n"
-        "    env.clair_page_read = (a, u) => { const o = octets(); let t = ''; for (let i = a; o[i] && t.length < 400; i++) t += String.fromCharCode(o[i]); const m = /^\\s*[+-]?(\\d+\\.?\\d*([eE][+-]?\\d+)?|\\.\\d+([eE][+-]?\\d+)?|inf|nan)/.exec(t); new DataView(memory.buffer).setInt32(u, m ? m[0].length : 0, true); return m ? m[1] === 'inf' ? (/-/.test(m[0]) ? -Infinity : Infinity) : m[1] === 'nan' ? NaN : +m[0] : 0; };\n"
-        "    const r = await WebAssembly.instantiate(Uint8Array.from(atob(wasm), c => c.charCodeAt(0)), { env }), X = r.instance.exports;\n"
+        "    env.clair_page_read = (a, u) => { const o = octets(); let t = ''; for (let i = a; o[i] && t.length < 400; i++) t += String.fromCharCode(o[i]); const m = /^\\s*[+-]?(\\d+\\.?\\d*([eE][+-]?\\d+)?|\\.\\d+([eE][+-]?\\d+)?|inf|nan)/.exec(t); new DataView(memory.buffer).setInt32(u, m ? m[0].length : 0, true); return m ? m[1] === 'inf' ? (/-/.test(m[0]) ? -Infinity : Infinity) : m[1] === 'nan' ? NaN : +m[0] : 0; };\n", out);
+    if (workers)
+        fputs("    const X = options.module ? (await WebAssembly.instantiate(options.module, { env })).exports :\n"
+              "      (await WebAssembly.instantiate(Uint8Array.from(atob(wasm), c => c.charCodeAt(0)), { env })).instance.exports;\n", out);
+    else
+        fputs("    const r = await WebAssembly.instantiate(Uint8Array.from(atob(wasm), c => c.charCodeAt(0)), { env }), X = r.instance.exports;\n", out);
+    fputs(
         "    /* une zone de n nombres dans la memoire du module, a donner a un ptr ; elle se relit par zone.vue() */\n"
         "    const zone = (n, T = Float64Array) => { const a = X.prends(Math.max(1, n) * T.BYTES_PER_ELEMENT); if (!a) throw new Error('Clair : plus de memoire'); return { adresse: a, vue: () => new T(memory.buffer, a, n), rends: () => X.rends(a), valueOf: () => a }; };\n"
         "    return { ...X, memoire: memory, zone };\n"
-        "  };\n"
-        "  return { wasm, ouvre, simd };\n"
+        "  };\n", out);
+    if (workers) {
+        fputs((const char *)clair_workers_text, out);
+        fputs("  return { wasm, ouvre, simd, equipe };\n", out);
+    } else {
+        fputs("  return { wasm, ouvre, simd };\n", out);
+    }
+    fputs(
         "})();\n"
         "if (typeof module === 'object' && module.exports) module.exports = ", out);
     fprintf(out, "%s;\n", name);
@@ -288,7 +300,7 @@ static int compile_wasm(const char *cpath, char *dir, const char *wasm, int simd
     return rc;
 }
 
-int module_build(const char *cpath, const char *output, ModuleSimd simd) {
+int module_build(const char *cpath, const char *output, ModuleSimd simd, int workers) {
     if (!has_tools()) return 1;
     static const char *const HEADERS[] = { "inttypes.h", "math.h", "stdio.h", "stdlib.h", "string.h", "errno.h", "limits.h", NULL };
     size_t size = strlen(output) + 64;
@@ -320,7 +332,7 @@ int module_build(const char *cpath, const char *output, ModuleSimd simd) {
         snprintf(vector, size, "%s/simd.wasm", dir);
         if (simd != MODULE_SIMD_ON) rc = compile_wasm(cpath, dir, scalar, 0);
         if (!rc && simd != MODULE_SIMD_OFF) rc = compile_wasm(cpath, dir, vector, 1);
-        if (!rc) rc = write_js(output, simd == MODULE_SIMD_ON ? NULL : scalar, simd == MODULE_SIMD_OFF ? NULL : vector);
+        if (!rc) rc = write_js(output, simd == MODULE_SIMD_ON ? NULL : scalar, simd == MODULE_SIMD_OFF ? NULL : vector, workers);
         remove(scalar);
         remove(vector);
     }

@@ -61,6 +61,16 @@ add_custom_command(
     COMMENT "Embedding the runtime of the page modules")
 target_sources(clair PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/clair_module_runtime.h)
 
+add_custom_command(
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/clair_workers.h
+    COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_CURRENT_SOURCE_DIR}
+            "-DIN=clair_workers.js" -DNAME=clair_workers_text
+            -DOUT=${CMAKE_CURRENT_BINARY_DIR}/clair_workers.h
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_file.cmake
+    DEPENDS src/clair_workers.js tools/embed_file.cmake
+    COMMENT "Embedding Web Workers for --module --workers")
+target_sources(clair PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/clair_workers.h)
+
 # V0.55: the module web: its Clair part (read by the compiler as the module web),
 # and its C part, copied into the programs that import web
 add_custom_command(

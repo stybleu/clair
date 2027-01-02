@@ -1667,6 +1667,16 @@ if [ $lieur = oui ] && command -v node > /dev/null 2>&1; then
     node tests/module/essai.js "$PWD/build/v088_test/calculs.js" 2>&1 | cmp - tests/module/essai.expected || { printf '%s\n' 'module : ECHEC (calculs.cl dans node)' >&2; exit 1; }
     printf '%s\n' 'module : OK -> V0.88, @export et --module : nombres, bool, zones de memoire, listes, textes, print dans la console, memoire qui grandit et se rend, erreur avec sa ligne'
     bash tests/module/simd.sh
+    ./build/clair tests/module/relief.cl --module -o build/v088_test/direct.js
+    ./build/clair tests/module/relief.cl --module --workers -o build/v088_test/workers.js
+    node tests/module/workers.js "$PWD/build/v088_test/workers.js" "$PWD/build/v088_test/direct.js"
+    for opts in "--workers" "--module --workers -o build/v088_test/non.wasm" "--module --glsl --workers"; do
+        if ./build/clair tests/module/relief.cl -o build/v088_test/non.js $opts 2> build/v088_test/erreur.txt; then
+            echo "Option acceptée à tort $opts" >&2
+            exit 1
+        fi
+        grep -q -- '--workers requires' build/v088_test/erreur.txt || exit 1
+    done
 else
     printf '%s\n' 'module : pas teste (il faut lld et node)'
 fi
